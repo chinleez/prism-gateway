@@ -146,6 +146,10 @@ describe('OpenAI Responses API (/v1/responses)', () => {
     expect(r1.json.status).toBe('completed');
     expect(r1.json.output_text).toBe('bridged chat reply');
     expect(r1.json.usage).toMatchObject({ input_tokens: 15, output_tokens: 5, total_tokens: 20 });
+    // Bridge fallback must record ONE log row for the client request (not a 404 failure row + a 200 row).
+    const logsAfterBridge = (await app.admin('GET', '/logs')).data.items;
+    expect(logsAfterBridge).toHaveLength(1);
+    expect(logsAfterBridge[0]).toMatchObject({ success: true, statusCode: 200, endpoint: 'responses' });
     expect(chatOnlyUpstream.requests).toHaveLength(2); // 1 native 404 + 1 bridge chat 200
     expect(chatOnlyUpstream.requests[1].url).toBe('/v1/chat/completions');
     expect(chatOnlyUpstream.requests[1].body.max_tokens).toBe(100);
@@ -223,5 +227,34 @@ describe('Images API (/v1/images/generations)', () => {
     const bad = await v1(app, '/images/generations', { model: 'anthro-only', prompt: 'hi' }, key);
     expect(bad.status).toBe(400);
     expect(bad.json.error.code).toBe('unsupported_endpoint');
+  });
+});
+
+describe('failover request logging contract for images', () => {
+  it('logs exactly one success row per failed-over image request', async () => {
+    const { app, mock } = await setup();
+    const bad = await mock((_req, res) => sendJson(res, 503, { error: { message: 'busy' } }));
+    const good = await mock((_req, res) =>
+      sendJson(res, 200, { created: 1, data: [{ b64_json: 'aGk=' }], usage: { total_tokens: 5 } }),
+    );
+    await app.login();
+    const pBad = await app.createProvider({ name: 'ImgBad', type: 'openai', baseUrl: `${bad.url}/v1`, apiKey: 'k' });
+    const pGood = await app.createProvider({ name: 'ImgGood', type: 'openai', baseUrl: `${good.url}/v1`, apiKey: 'k' });
+    const m = await app.createModel({ name: 'img-failover' });
+    await app.addRoute(m.id, { providerId: pBad.id, upstreamModel: 'u1', priority: 1 });
+    await app.addRoute(m.id, { providerId: pGood.id, upstreamModel: 'u2', priority: 2 });
+    const { key } = await app.createKey({ name: 'k' });
+
+    for (let i = 0; i < 3; i++) {
+      const r = await v1(app, '/images/generations', { model: 'img-failover', prompt: 'cat' }, key);
+      expect(r.status).toBe(200);
+    }
+    const logs = (await app.admin('GET', '/logs')).data.items;
+    expect(logs).toHaveLength(3);
+    expect(logs.every((l: any) => l.success === true && l.attempts === 2 && l.providerName === 'ImgGood')).toBe(true);
+
+    const stats = (await app.admin('GET', '/stats?range=24h')).data;
+    expect(stats.totals.requests).toBe(3);
+    expect(stats.totals.errors).toBe(0);
   });
 });
