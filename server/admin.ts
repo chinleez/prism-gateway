@@ -45,7 +45,7 @@ import {
 
 export interface AdminDeps {
   store: Store;
-  box: SecretBox;
+  box: SecretBox | null;
   health: HealthRegistry;
   recovery: AccountRecoveryManager;
   updates: UpdateManager;
@@ -255,8 +255,19 @@ const changePasswordSchema = z.object({
 // Serializers
 // ---------------------------------------------------------------------------
 
-function providerHeaderNames(row: ProviderRow, box: SecretBox): string[] {
-  if (!row.extra_headers_enc) return [];
+function providerHeaderNames(row: ProviderRow, box?: SecretBox | null): string[] {
+  if (row.extra_headers) {
+    try {
+      const parsed = JSON.parse(row.extra_headers) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return Object.keys(parsed as Record<string, unknown>);
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  }
+  if (!row.extra_headers_enc || !box) return [];
   try {
     const parsed = JSON.parse(box.decrypt(row.extra_headers_enc)) as unknown;
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return Object.keys(parsed);
@@ -290,7 +301,7 @@ function providerDto(deps: AdminDeps, row: ProviderRow): Record<string, unknown>
     name: row.name,
     type: row.type,
     baseUrl: row.base_url,
-    apiKeySet: Boolean(row.api_key_enc),
+    apiKeySet: Boolean(row.api_key),
     apiKeyHint: row.api_key_hint,
     extraHeaderNames: providerHeaderNames(row, deps.box),
     timeoutMs: row.timeout_ms,
@@ -643,20 +654,20 @@ export function createAdminRouter(deps: AdminDeps): Router {
     const id = randomUUID();
     const now = Date.now();
     const apiKey = (input.apiKey ?? '').trim();
-    const apiKeyEnc = apiKey.length > 0 ? box.encrypt(apiKey) : null;
+    const plainKey = apiKey.length > 0 ? apiKey : null;
     const headers = input.extraHeaders ?? {};
-    const headersEnc = Object.keys(headers).length > 0 ? box.encrypt(JSON.stringify(headers)) : null;
+    const headersJson = Object.keys(headers).length > 0 ? JSON.stringify(headers) : null;
 
     store.run(
-      `INSERT INTO providers (id, name, type, base_url, api_key_enc, api_key_hint, extra_headers_enc, timeout_ms, enabled, created_at, updated_at)
+      `INSERT INTO providers (id, name, type, base_url, api_key, api_key_hint, extra_headers, timeout_ms, enabled, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       input.name,
       input.type,
       input.baseUrl,
-      apiKeyEnc,
+      plainKey,
       apiKey.length > 0 ? secretHint(apiKey) : null,
-      headersEnc,
+      headersJson,
       input.timeoutMs,
       input.enabled ? 1 : 0,
       now,
@@ -674,30 +685,31 @@ export function createAdminRouter(deps: AdminDeps): Router {
       if (duplicate) throw new HttpError(409, `供应商名称「${input.name}」已存在。`, 'duplicate_name', { name: '名称已存在' });
     }
 
-    let apiKeyEnc = existing.api_key_enc;
+    let plainKey = existing.api_key;
     let apiKeyHint = existing.api_key_hint;
     if (input.apiKey !== undefined) {
       const apiKey = input.apiKey.trim();
-      apiKeyEnc = apiKey.length > 0 ? box.encrypt(apiKey) : null;
+      plainKey = apiKey.length > 0 ? apiKey : null;
       apiKeyHint = apiKey.length > 0 ? secretHint(apiKey) : null;
     }
 
-    let headersEnc = existing.extra_headers_enc;
+    let headersJson = existing.extra_headers;
     if (input.extraHeaders !== undefined) {
-      headersEnc = Object.keys(input.extraHeaders).length > 0 ? box.encrypt(JSON.stringify(input.extraHeaders)) : null;
+      headersJson = Object.keys(input.extraHeaders).length > 0 ? JSON.stringify(input.extraHeaders) : null;
     }
 
     store.run(
       `UPDATE providers
-          SET name = ?, type = ?, base_url = ?, api_key_enc = ?, api_key_hint = ?, extra_headers_enc = ?,
+          SET name = ?, type = ?, base_url = ?, api_key = ?, api_key_hint = ?, extra_headers = ?,
+              api_key_enc = NULL, extra_headers_enc = NULL,
               timeout_ms = ?, enabled = ?, updated_at = ?
         WHERE id = ?`,
       input.name ?? existing.name,
       input.type ?? existing.type,
       input.baseUrl ?? existing.base_url,
-      apiKeyEnc,
+      plainKey,
       apiKeyHint,
-      headersEnc,
+      headersJson,
       input.timeoutMs ?? existing.timeout_ms,
       input.enabled === undefined ? existing.enabled : input.enabled ? 1 : 0,
       Date.now(),

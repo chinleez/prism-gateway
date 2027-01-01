@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   chatCompletion,
@@ -71,31 +73,33 @@ describe('admin auth & provider secret handling', () => {
     expect(created.data.apiKeyEnc).toBeUndefined();
 
     const row = app.instance.store.get<any>('SELECT * FROM providers WHERE id = ?', created.data.id);
-    expect(row.api_key_enc).toMatch(/^v1\./);
-    expect(row.api_key_enc).not.toContain(secret);
-    expect(app.instance.box.decrypt(row.api_key_enc)).toBe(secret);
+    expect(row.api_key).toBe(secret);
+    expect(row.api_key_enc).toBeNull();
+    expect(JSON.parse(row.extra_headers)).toEqual({ 'http-referer': 'https://example.test', 'x-title': 'Prism' });
+    // Database encryption is disabled: no master.key should be generated.
+    expect(fs.existsSync(path.join(app.dataDir, 'master.key'))).toBe(false);
     const list = await app.admin('GET', '/providers');
     expect(list.text).not.toContain(secret);
 
-    // Partial updates that omit apiKey / extraHeaders keep the stored encrypted values.
+    // Partial updates that omit apiKey / extraHeaders keep the stored plain-text values.
     const renamed = await app.admin('PATCH', `/providers/${created.data.id}`, { name: 'Alpha Renamed' });
     expect(renamed.status).toBe(200);
     expect(renamed.data.apiKeySet).toBe(true);
     expect(renamed.data.apiKeyHint).toBe('••••5678');
     let updatedRow = app.instance.store.get<any>('SELECT * FROM providers WHERE id = ?', created.data.id);
-    expect(app.instance.box.decrypt(updatedRow.api_key_enc)).toBe(secret);
+    expect(updatedRow.api_key).toBe(secret);
 
     const moved = await app.admin('PATCH', `/providers/${created.data.id}`, { baseUrl: `${upstream.url}/v1/other` });
     expect(moved.status).toBe(200);
     expect(moved.data.extraHeaderNames.sort()).toEqual(['http-referer', 'x-title']);
     updatedRow = app.instance.store.get<any>('SELECT * FROM providers WHERE id = ?', created.data.id);
-    expect(app.instance.box.decrypt(updatedRow.api_key_enc)).toBe(secret);
+    expect(updatedRow.api_key).toBe(secret);
 
     const clearedHeaders = await app.admin('PATCH', `/providers/${created.data.id}`, { extraHeaders: {} });
     expect(clearedHeaders.data.extraHeaderNames).toEqual([]);
     updatedRow = app.instance.store.get<any>('SELECT * FROM providers WHERE id = ?', created.data.id);
-    expect(updatedRow.api_key_enc).not.toBeNull();
-    expect(updatedRow.extra_headers_enc).toBeNull();
+    expect(updatedRow.api_key).toBe(secret);
+    expect(updatedRow.extra_headers).toBeNull();
 
     const clearedKey = await app.admin('PATCH', `/providers/${created.data.id}`, { apiKey: '' });
     expect(clearedKey.data.apiKeySet).toBe(false);

@@ -16,13 +16,27 @@ export class ProviderSecretError extends Error {
   }
 }
 
-/** Decrypts provider secrets. Never include the returned object in API responses. */
-export function resolveProvider(row: ProviderRow, box: SecretBox): ResolvedProvider {
+/**
+ * Resolves provider credentials from plain-text SQLite columns (`api_key` / `extra_headers`).
+ * A `box` is only used as a fallback for unmigrated legacy rows. Never expose the returned object via APIs.
+ */
+export function resolveProvider(row: ProviderRow, box?: SecretBox | null): ResolvedProvider {
   let apiKey = '';
   let extraHeaders: Record<string, string> = {};
   try {
-    if (row.api_key_enc) apiKey = box.decrypt(row.api_key_enc);
-    if (row.extra_headers_enc) {
+    if (row.api_key !== null && row.api_key !== undefined) {
+      apiKey = row.api_key;
+    } else if (row.api_key_enc && box) {
+      apiKey = box.decrypt(row.api_key_enc);
+    }
+    if (row.extra_headers) {
+      const parsed = JSON.parse(row.extra_headers) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [key, value] of Object.entries(parsed)) {
+          if (typeof value === 'string') extraHeaders[key] = value;
+        }
+      }
+    } else if (row.extra_headers_enc && box) {
       const parsed = JSON.parse(box.decrypt(row.extra_headers_enc)) as unknown;
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         for (const [key, value] of Object.entries(parsed)) {
@@ -31,7 +45,7 @@ export function resolveProvider(row: ProviderRow, box: SecretBox): ResolvedProvi
       }
     }
   } catch {
-    throw new ProviderSecretError('无法解密供应商密钥，请确认 ENCRYPTION_KEY / data/master.key 未被更改');
+    throw new ProviderSecretError('读取供应商密钥配置失败（格式不正确）');
   }
   return { row, apiKey, extraHeaders };
 }

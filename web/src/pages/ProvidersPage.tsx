@@ -203,7 +203,7 @@ function ProviderFormModal({
       description={
         editing
           ? '留空的 API Key 与额外请求头会保持原值；勾选清除后才会移除已保存的内容。'
-          : '填写上游服务的地址与密钥。密钥会加密保存在本地数据库中，之后不会在页面上回显。'
+          : '填写上游服务的地址与密钥。密钥以明文保存在本地 SQLite 数据库中（不加密），列表页只显示打码提示。'
       }
       size="lg"
       footer={
@@ -315,8 +315,8 @@ function ProviderFormModal({
             editing
               ? provider?.apiKeySet
                 ? `当前已保存（${provider.apiKeyHint ?? '已隐藏'}）。留空表示保持不变，输入新值会替换旧密钥。`
-                : '当前未配置 API Key。填写后将加密保存。'
-              : '可选：某些本地模型服务（如 Ollama）不需要密钥。密钥会加密保存，不会回显。'
+                : '当前未配置 API Key。填写后保存在本地数据库。'
+              : '可选：某些本地模型服务（如 Ollama）不需要密钥。保存后在列表中只显示尾号提示。'
           }
         >
           <input

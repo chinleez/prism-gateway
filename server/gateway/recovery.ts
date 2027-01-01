@@ -24,7 +24,7 @@ export interface ProbeRunResult extends ProbeOutcome {
 
 interface ManagerDeps {
   store: Store;
-  box: SecretBox;
+  box: SecretBox | null;
   health: HealthRegistry;
   config: AppConfig;
 }
@@ -43,7 +43,7 @@ function cleanText(value: string, max = 280): string {
  */
 export class AccountRecoveryManager {
   private readonly store: Store;
-  private readonly box: SecretBox;
+  private readonly box: SecretBox | null;
   private readonly health: HealthRegistry;
   private readonly config: AppConfig;
   private timer: NodeJS.Timeout | null = null;

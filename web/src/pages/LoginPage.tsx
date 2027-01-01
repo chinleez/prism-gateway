@@ -20,7 +20,7 @@ const FEATURES = [
   {
     icon: ShieldCheck,
     title: '本地优先，数据自持',
-    description: '单进程 + SQLite，无外部依赖。上游密钥本地加密存储，API Key 只保存哈希，日志不记录对话内容。',
+    description: '单进程 + SQLite，无外部依赖。本地数据自持，API Key 只保存哈希，日志不记录对话内容。',
   },
 ];
 

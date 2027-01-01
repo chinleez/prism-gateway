@@ -44,7 +44,7 @@ const MAX_JSON_BODY = 32 * 1024 * 1024;
 
 export interface GatewayDeps {
   store: Store;
-  box: SecretBox;
+  box: SecretBox | null;
   health: HealthRegistry;
   recovery: AccountRecoveryManager;
   roundRobin: RoundRobinCounters;

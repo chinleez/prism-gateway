@@ -15,6 +15,8 @@ export interface ProviderRow {
   name: string;
   type: ProviderType;
   base_url: string;
+  api_key: string | null;
+  extra_headers: string | null;
   api_key_enc: string | null;
   api_key_hint: string | null;
   extra_headers_enc: string | null;
@@ -117,6 +119,8 @@ CREATE TABLE IF NOT EXISTS providers (
   name TEXT NOT NULL UNIQUE COLLATE NOCASE,
   type TEXT NOT NULL CHECK (type IN ('openai', 'anthropic')),
   base_url TEXT NOT NULL,
+  api_key TEXT,
+  extra_headers TEXT,
   api_key_enc TEXT,
   api_key_hint TEXT,
   extra_headers_enc TEXT,
@@ -231,6 +235,8 @@ export class Store {
     };
 
     ensureColumns('providers', [
+      ['api_key', 'TEXT'],
+      ['extra_headers', 'TEXT'],
       ['degraded_at', 'INTEGER'],
       ['degrade_reason', 'TEXT'],
       ['degrade_kind', 'TEXT'],

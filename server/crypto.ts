@@ -38,6 +38,22 @@ export class SecretBox {
     return new SecretBox(Buffer.from(hex, 'hex'));
   }
 
+  /** Loads an existing master key without ever creating one (used only to migrate legacy ciphertext). */
+  static loadExisting(dataDir: string, explicitKey?: string): SecretBox | null {
+    if (explicitKey && explicitKey.length > 0) {
+      return new SecretBox(scryptSync(explicitKey, 'prism-gateway:master:v1', 32));
+    }
+    const keyPath = path.join(dataDir, 'master.key');
+    if (!fs.existsSync(keyPath)) return null;
+    try {
+      const hex = fs.readFileSync(keyPath, 'utf8').trim();
+      if (!/^[0-9a-f]{64}$/i.test(hex)) return null;
+      return new SecretBox(Buffer.from(hex, 'hex'));
+    } catch {
+      return null;
+    }
+  }
+
   encrypt(plaintext: string): string {
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', this.key, iv);

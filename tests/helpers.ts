@@ -42,7 +42,7 @@ export class TestApp {
     readonly instance: AppInstance,
     private readonly server: http.Server,
     readonly baseUrl: string,
-    private readonly dataDir: string,
+    readonly dataDir: string,
   ) {}
 
   async close(): Promise<void> {

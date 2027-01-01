@@ -71,6 +71,8 @@ function candidate(
       name: `provider-${id}`,
       type: 'openai',
       base_url: 'http://example.test/v1',
+      api_key: null,
+      extra_headers: null,
       api_key_enc: null,
       api_key_hint: null,
       extra_headers_enc: null,

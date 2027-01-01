@@ -6,7 +6,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { createAdminRouter } from './admin.js';
 import { loadConfig, type AppConfig } from './config.js';
 import { SecretBox } from './crypto.js';
-import { Store } from './db.js';
+import { Store, type ProviderRow } from './db.js';
 import { createGatewayRouter } from './gateway/gateway.js';
 import { HealthRegistry } from './gateway/health.js';
 import { AccountRecoveryManager } from './gateway/recovery.js';
@@ -20,7 +20,7 @@ export interface AppInstance {
   app: express.Express;
   config: AppConfig;
   store: Store;
-  box: SecretBox;
+  box: SecretBox | null;
   health: HealthRegistry;
   recovery: AccountRecoveryManager;
   updates: UpdateManager;
@@ -42,7 +42,38 @@ export function createApp(overrides: Partial<AppConfig> = {}): AppInstance {
   const store = new Store(path.join(config.dataDir, 'gateway.db'));
   store.initAdmin(config);
   store.pruneLogs(config.maxLogs);
-  const box = SecretBox.load(config.dataDir, config.encryptionKey);
+  // Plain-text provider secrets by default: only touch legacy master.key when migrating old ciphertext rows.
+  let box: SecretBox | null = null;
+  const legacyCount =
+    store.get<{ count: number }>(
+      "SELECT COUNT(*) AS count FROM providers WHERE (api_key_enc IS NOT NULL AND api_key_enc != '') OR (extra_headers_enc IS NOT NULL AND extra_headers_enc != '')",
+    )?.count ?? 0;
+  if (legacyCount > 0) {
+    box = SecretBox.loadExisting(config.dataDir, config.encryptionKey);
+    if (box) {
+      const legacyRows = store.all<ProviderRow>(
+        'SELECT * FROM providers WHERE api_key_enc IS NOT NULL OR extra_headers_enc IS NOT NULL',
+      );
+      for (const legacyRow of legacyRows) {
+        try {
+          const plainKey = legacyRow.api_key_enc ? box.decrypt(legacyRow.api_key_enc) : (legacyRow.api_key ?? '');
+          const plainHeaders = legacyRow.extra_headers_enc
+            ? box.decrypt(legacyRow.extra_headers_enc)
+            : (legacyRow.extra_headers ?? null);
+          store.run(
+            'UPDATE providers SET api_key = ?, extra_headers = ?, api_key_enc = NULL, extra_headers_enc = NULL WHERE id = ?',
+            plainKey || null,
+            plainHeaders,
+            legacyRow.id,
+          );
+        } catch (error) {
+          console.warn(`[prism] 旧供应商「${legacyRow.name}」加密数据迁移失败，已保留原密文列：`, error);
+        }
+      }
+    } else {
+      console.warn('[prism] 检测到旧的加密密钥记录但未找到 master.key / ENCRYPTION_KEY，相关供应商请在管理台重新填写 API Key。');
+    }
+  }
   const health = new HealthRegistry(config.breakerThreshold, config.breakerCooldownMs);
   const roundRobin = new RoundRobinCounters();
   const recovery = new AccountRecoveryManager({ store, box, health, config });
