@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Runtime data (SQLite database, master encryption key, logs)
+data/
+.demo-data/
+
+# Local environment files (keep .env.example)
+.env
+.env.local
+.env.*.local
+.env.*
+!.env.example
+
+# Test / browser automation artifacts
+.playwright-cli/
+output/
+coverage/
+*.tsbuildinfo
+
+# Logs & OS files
+*.log
+nohup.out
+.DS_Store
+
+# Always track lockfile even if a user global gitignore excludes it
+!package-lock.json
+.install-port

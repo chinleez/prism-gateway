@@ -1,0 +1,156 @@
+import type { ProviderRow, RouteRow, RoutingStrategy } from '../db.js';
+import type { HealthRegistry } from './health.js';
+
+export interface RouteCandidate {
+  route: RouteRow;
+  provider: ProviderRow;
+  coolingDown: boolean;
+  cooldownUntil: number;
+}
+
+export type Rng = () => number;
+
+/** Builds an ordered list without replacement, selecting proportionally to weight. */
+export function weightedPermutation<T>(
+  items: T[],
+  weightOf: (item: T) => number,
+  rng: Rng = Math.random,
+): T[] {
+  const remaining = [...items];
+  const result: T[] = [];
+  while (remaining.length > 0) {
+    const total = remaining.reduce((sum, item) => sum + Math.max(1, weightOf(item)), 0);
+    let ticket = rng() * total;
+    let chosen = remaining.length - 1;
+    for (let i = 0; i < remaining.length; i += 1) {
+      ticket -= Math.max(1, weightOf(remaining[i]));
+      if (ticket < 0) {
+        chosen = i;
+        break;
+      }
+    }
+    result.push(remaining.splice(chosen, 1)[0]);
+  }
+  return result;
+}
+
+/**
+ * Orders routes for one request.
+ * - Routes that are cooling down are skipped while any healthy route remains;
+ *   if every route is cooling down we fail open and try the soonest-recovering one first.
+ * - priority: lower priority number first; within the same priority tier, weighted random.
+ * - weighted: weighted random over all available routes.
+ * - round_robin: deterministic rotation over all available routes (priority, creation order).
+ */
+export function orderCandidates(
+  candidates: RouteCandidate[],
+  strategy: RoutingStrategy,
+  roundRobinStart = 0,
+  rng: Rng = Math.random,
+): RouteCandidate[] {
+  if (candidates.length === 0) return [];
+
+  const ready = candidates.filter((c) => !c.coolingDown);
+  const cooling = candidates
+    .filter((c) => c.coolingDown)
+    .sort(
+      (a, b) =>
+        a.cooldownUntil - b.cooldownUntil ||
+        a.route.priority - b.route.priority ||
+        a.route.created_at - b.route.created_at ||
+        a.route.id.localeCompare(b.route.id),
+    );
+
+  // If every route is cooling down, fail open and try the soonest-recovering one first.
+  if (ready.length === 0) return cooling;
+
+  const orderReady = (items: RouteCandidate[]): RouteCandidate[] => {
+    if (strategy === 'weighted') {
+      return weightedPermutation(items, (candidate) => candidate.route.weight, rng);
+    }
+
+    if (strategy === 'round_robin') {
+      const sorted = [...items].sort(
+        (a, b) =>
+          a.route.priority - b.route.priority ||
+          a.route.created_at - b.route.created_at ||
+          a.route.id.localeCompare(b.route.id),
+      );
+      const start = ((roundRobinStart % sorted.length) + sorted.length) % sorted.length;
+      return [...sorted.slice(start), ...sorted.slice(0, start)];
+    }
+
+    // priority strategy: priority tiers in ascending order, weighted random inside each tier
+    const tiers = new Map<number, RouteCandidate[]>();
+    for (const candidate of items) {
+      const tier = candidate.route.priority;
+      const list = tiers.get(tier);
+      if (list) list.push(candidate);
+      else tiers.set(tier, [candidate]);
+    }
+    const ordered: RouteCandidate[] = [];
+    for (const priority of [...tiers.keys()].sort((a, b) => a - b)) {
+      const tier = tiers.get(priority)!;
+      if (tier.length === 1) ordered.push(tier[0]);
+      else ordered.push(...weightedPermutation(tier, (candidate) => candidate.route.weight, rng));
+    }
+    return ordered;
+  };
+
+  // Healthy routes first; cooling routes are kept as a last resort in case every healthy route fails too.
+  return [...orderReady(ready), ...cooling];
+}
+
+/** Per-model round-robin counters kept in memory. */
+export class RoundRobinCounters {
+  private readonly counters = new Map<string, number>();
+
+  next(modelId: string): number {
+    const current = this.counters.get(modelId) ?? 0;
+    this.counters.set(modelId, current + 1);
+    return current;
+  }
+
+  reset(modelId?: string): void {
+    if (modelId) this.counters.delete(modelId);
+    else this.counters.clear();
+  }
+}
+
+/** Loads candidate routes for a model, enriched with provider config and breaker state. */
+export function loadCandidates(
+  store: { all<T>(sql: string, ...params: (string | number | null)[]): T[] },
+  health: HealthRegistry,
+  modelId: string,
+  now = Date.now(),
+): RouteCandidate[] {
+  const rows = store.all<RouteRow & { p_type: ProviderRow['type']; p_enabled: number }>(
+    `SELECT r.*, p.type AS p_type, p.enabled AS p_enabled
+       FROM routes r
+       JOIN providers p ON p.id = r.provider_id
+      WHERE r.model_id = ? AND r.enabled = 1 AND p.enabled = 1 AND p.degraded_at IS NULL
+      ORDER BY r.priority ASC, r.created_at ASC`,
+    modelId,
+  );
+  const providerCache = new Map<string, ProviderRow>();
+  const candidates: RouteCandidate[] = [];
+  for (const row of rows) {
+    let provider = providerCache.get(row.provider_id);
+    if (!provider) {
+      const found = store.all<ProviderRow>('SELECT * FROM providers WHERE id = ?', row.provider_id)[0];
+      if (found) {
+        provider = found;
+        providerCache.set(row.provider_id, provider);
+      }
+    }
+    if (!provider) continue;
+    const { p_type: _pType, p_enabled: _pEnabled, ...route } = row;
+    candidates.push({
+      route,
+      provider,
+      coolingDown: health.isCoolingDown(route.id, now),
+      cooldownUntil: health.cooldownUntil(route.id),
+    });
+  }
+  return candidates;
+}

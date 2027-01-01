@@ -1,0 +1,298 @@
+export type ProviderType = 'openai' | 'anthropic';
+export type RoutingStrategy = 'priority' | 'weighted' | 'round_robin';
+export type StatsRange = '24h' | '7d' | '30d';
+
+export interface UpdateJob {
+  state: 'idle' | 'running' | 'success' | 'error';
+  step: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  logs: string[];
+  error: string | null;
+  pulledBefore: string | null;
+  pulledAfter: string | null;
+  restartRequired: boolean;
+}
+
+export interface UpdateStatus {
+  version: string;
+  branch: string;
+  repo: string;
+  repoUrl: string;
+  isGitRepo: boolean;
+  canPull: boolean;
+  canRestart: boolean;
+  pullDisabledReason: string | null;
+  currentCommit: string | null;
+  currentCommitFull: string | null;
+  currentCommitDate: string | null;
+  currentCommitMessage: string | null;
+  remoteUrl: string | null;
+  latestCommit: string | null;
+  latestCommitFull: string | null;
+  latestVersion: string | null;
+  latestCommitDate: string | null;
+  latestCommitMessage: string | null;
+  latestCommitUrl: string | null;
+  updateAvailable: boolean | null;
+  behindCount: number | null;
+  aheadCount: number | null;
+  dirtyWorkingTree: boolean | null;
+  checkedAt: string | null;
+  source: 'git' | 'github-api' | null;
+  error: string | null;
+  job: UpdateJob;
+}
+
+export interface AdminUser {
+  username: string;
+  usingDefaultPassword: boolean;
+}
+
+export interface ProviderHealth {
+  status: 'healthy' | 'degraded';
+  cooldownRoutes: number;
+  totalRoutes: number;
+}
+
+export type DegradeKind = 'auth' | 'rate_limit' | 'upstream' | 'manual';
+
+export interface ProviderDegradation {
+  degraded: boolean;
+  kind: DegradeKind | null;
+  reason: string | null;
+  degradedAt: string | null;
+  nextProbeAt: string | null;
+  lastProbeAt: string | null;
+  lastProbeResult: string | null;
+  probeFailures: number;
+  intervalMs: number | null;
+  lastRecoveredAt: string | null;
+  recoveryCount: number;
+}
+
+export interface ProviderProbeResult {
+  ok: boolean;
+  recovered: boolean;
+  httpStatus: number | null;
+  latencyMs: number;
+  message: string;
+  provider: Provider;
+}
+
+export interface Provider {
+  id: string;
+  name: string;
+  type: ProviderType;
+  baseUrl: string;
+  apiKeySet: boolean;
+  apiKeyHint: string | null;
+  extraHeaderNames: string[];
+  timeoutMs: number;
+  enabled: boolean;
+  routeCount: number;
+  health: ProviderHealth;
+  degradation: ProviderDegradation;
+  tps24h: number | null;
+  tpsSamples24h: number;
+  avgTtftMs24h: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  httpStatus: number | null;
+  latencyMs: number;
+  message?: string;
+  modelCount?: number;
+}
+
+export interface RouteHealth {
+  status: 'healthy' | 'degraded' | 'cooldown';
+  failures: number;
+  openUntil: string | null;
+  lastError: string | null;
+  lastFailureAt: string | null;
+  lastSuccessAt: string | null;
+}
+
+export interface Route {
+  id: string;
+  modelId: string;
+  providerId: string;
+  providerName: string;
+  providerType: ProviderType;
+  providerEnabled: boolean;
+  providerDegraded: boolean;
+  upstreamModel: string;
+  priority: number;
+  weight: number;
+  enabled: boolean;
+  health: RouteHealth;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Model {
+  id: string;
+  name: string;
+  displayName: string | null;
+  description: string | null;
+  strategy: RoutingStrategy;
+  enabled: boolean;
+  routes: Route[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ApiKeyItem {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  enabled: boolean;
+  allowedModels: string[];
+  rpmLimit: number | null;
+  expiresAt: string | null;
+  lastUsedAt: string | null;
+  createdAt: string;
+}
+
+export interface CreatedApiKey {
+  key: string;
+  item: ApiKeyItem;
+}
+
+export interface RequestLog {
+  id: number;
+  requestId: string;
+  createdAt: string;
+  model: string;
+  endpoint: 'chat.completions' | 'embeddings' | string;
+  providerId: string | null;
+  providerName: string | null;
+  routeId: string | null;
+  upstreamModel: string | null;
+  statusCode: number;
+  success: boolean;
+  latencyMs: number;
+  upstreamLatencyMs: number | null;
+  firstTokenMs: number | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  totalTokens: number | null;
+  stream: boolean;
+  attempts: number;
+  error: string | null;
+  apiKeyId: string | null;
+  apiKeyName: string | null;
+}
+
+export interface LogPage {
+  items: RequestLog[];
+  nextCursor: string | null;
+}
+
+export interface StatsTotals {
+  requests: number;
+  successes: number;
+  errors: number;
+  successRate: number | null;
+  avgLatencyMs: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+export interface StatsPoint {
+  bucket: number;
+  requests: number;
+  successes: number;
+  errors: number;
+  avgLatencyMs: number;
+  tokens: number;
+}
+
+export interface StatsModel {
+  model: string;
+  requests: number;
+  errors: number;
+  successRate: number | null;
+  avgLatencyMs: number;
+  tokens: number;
+}
+
+export interface StatsProvider {
+  providerId: string | null;
+  providerName: string | null;
+  requests: number;
+  errors: number;
+  successRate: number | null;
+  avgLatencyMs: number;
+  tokens: number;
+  tps: number | null;
+  tpsSamples: number;
+  avgTtftMs: number | null;
+}
+
+export interface StatsCounts {
+  providers: number;
+  enabledProviders: number;
+  degradedProviders: number;
+  models: number;
+  enabledModels: number;
+  routes: number;
+  enabledRoutes: number;
+  apiKeys: number;
+  enabledApiKeys: number;
+}
+
+export interface Stats {
+  range: StatsRange;
+  generatedAt: string;
+  windowStart: string;
+  bucketMs: number;
+  totals: StatsTotals;
+  series: StatsPoint[];
+  models: StatsModel[];
+  providers: StatsProvider[];
+  counts: StatsCounts;
+}
+
+// ---------------------------------------------------------------------------
+// Request payloads
+// ---------------------------------------------------------------------------
+
+export interface ProviderInput {
+  name?: string;
+  type?: ProviderType;
+  baseUrl?: string;
+  apiKey?: string;
+  extraHeaders?: Record<string, string>;
+  timeoutMs?: number;
+  enabled?: boolean;
+}
+
+export interface ModelInput {
+  name?: string;
+  displayName?: string;
+  description?: string;
+  strategy?: RoutingStrategy;
+  enabled?: boolean;
+}
+
+export interface RouteInput {
+  providerId?: string;
+  upstreamModel?: string;
+  priority?: number;
+  weight?: number;
+  enabled?: boolean;
+}
+
+export interface KeyInput {
+  name?: string;
+  allowedModels?: string[];
+  rpmLimit?: number | null;
+  expiresInDays?: number | null;
+  enabled?: boolean;
+}
