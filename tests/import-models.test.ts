@@ -94,3 +94,35 @@ describe('bulk import models for a provider', () => {
     expect(unauth.res.status).toBe(401);
   });
 });
+
+describe('import into one unified model (configurable 1-to-many)', () => {
+  it('maps multiple upstream models into ONE unified public model with 1-to-many routes and load balancing', async () => {
+    const app = await startTestApp();
+    cleanups.push(() => app.close());
+    await app.login();
+    const pA = await app.createProvider({ name: 'MultiInA', type: 'openai', baseUrl: 'http://127.0.0.1:9001/v1', apiKey: 'k' });
+    const pB = await app.createProvider({ name: 'MultiInB', type: 'openai', baseUrl: 'http://127.0.0.1:9002/v1', apiKey: 'k' });
+
+    const rA = await app.admin('POST', `/providers/${pA.id}/import-models`, {
+      upstreamModels: ['gpt-4o', 'claude-sonnet-4-5'],
+      targetModelName: 'my-unified-model',
+      balanceMode: 'least_inflight',
+      attachToExisting: true,
+    });
+    expect(rA.data.counts).toMatchObject({ imported: 2, created: 1, appended: 1 });
+
+    const rB = await app.admin('POST', `/providers/${pB.id}/import-models`, {
+      upstreamModels: ['openai/gpt-4o'],
+      targetModelName: 'my-unified-model',
+      attachToExisting: true,
+    });
+    expect(rB.data.counts).toMatchObject({ imported: 1, appended: 1 });
+
+    const models = (await app.admin('GET', '/models')).data;
+    const pool = models.find((m: any) => m.name === 'my-unified-model');
+    expect(pool).toBeTruthy();
+    expect(pool.balanceMode).toBe('least_inflight');
+    expect(pool.routes).toHaveLength(3);
+    expect(pool.routes.map((r: any) => r.upstreamModel).sort()).toEqual(['claude-sonnet-4-5', 'gpt-4o', 'openai/gpt-4o']);
+  });
+});

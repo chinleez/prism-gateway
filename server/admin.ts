@@ -33,7 +33,7 @@ import type { HealthRegistry, RouteHealthSnapshot } from './gateway/health.js';
 import { parseAllowedModels } from './gateway/gateway.js';
 import type { AccountRecoveryManager } from './gateway/recovery.js';
 import type { UpdateManager } from './update.js';
-import type { RoundRobinCounters } from './gateway/router.js';
+import type { InflightTracker, RoundRobinCounters } from './gateway/router.js';
 import {
   errorMessage,
   HttpError,
@@ -50,6 +50,7 @@ export interface AdminDeps {
   recovery: AccountRecoveryManager;
   updates: UpdateManager;
   roundRobin: RoundRobinCounters;
+  inflight: InflightTracker;
   config: AppConfig;
 }
 
@@ -176,6 +177,11 @@ const updateProviderSchema = z.object({
   enabled: z.boolean().optional(),
 });
 
+const balanceModeSchema = z
+  .enum(['least_inflight', 'weighted', 'round_robin'], {
+    error: '负载均衡模式必须是 least_inflight、weighted 或 round_robin',
+  })
+  .nullable();
 const strategySchema = z.enum(['priority', 'weighted', 'round_robin'], {
   error: '路由策略必须是 priority、weighted 或 round_robin',
 });
@@ -190,6 +196,7 @@ const createModelSchema = z.object({
   displayName: z.string().trim().max(80, '显示名称最多 80 个字符').optional(),
   description: z.string().trim().max(300, '描述最多 300 个字符').optional(),
   strategy: strategySchema.default('priority'),
+  balanceMode: balanceModeSchema.optional(),
   enabled: z.boolean().default(true),
 });
 
@@ -204,6 +211,7 @@ const updateModelSchema = z.object({
   displayName: z.string().trim().max(80, '显示名称最多 80 个字符').optional(),
   description: z.string().trim().max(300, '描述最多 300 个字符').optional(),
   strategy: strategySchema.optional(),
+  balanceMode: balanceModeSchema.optional(),
   enabled: z.boolean().optional(),
 });
 
@@ -223,17 +231,34 @@ const importModelsSchema = z.object({
   attachToExisting: z.boolean().default(true),
   modelStrategy: strategySchema.default('priority'),
   priority: z.number({ error: '优先级必须是数字' }).int('优先级必须是整数').min(1, '优先级最小为 1').max(9999, '优先级最大为 9999').default(1),
-  weight: z.number({ error: '权重必须是数字' }).int('权重必须是整数').min(1, '权重最小为 1').max(1000, '权重最大为 1000').default(1),
+  weight: z.number({ error: '权重必须是数字' }).int('权重必须是整数').min(1, '权重最大为 1000').max(1000, '权重最大为 1000').default(1),
   namePrefix: z.string().trim().max(40, '名称前缀最多 40 个字符').default(''),
+  targetModelName: z.string().trim().max(100, '统一模型名最多 100 个字符').optional(),
+  balanceMode: balanceModeSchema.optional(),
 });
 
 const updateRouteSchema = z.object({
+  modelId: z.string().min(1, '所属模型不存在').optional(),
   providerId: z.string().min(1, '请选择供应商').optional(),
   upstreamModel: z.string().trim().min(1, '请输入上游模型名').max(200, '上游模型名最多 200 个字符').optional(),
   priority: z.number().int('优先级必须是整数').min(1, '优先级最小为 1').max(9999, '优先级最大为 9999').optional(),
   weight: z.number().int('权重必须是整数').min(1, '权重最小为 1').max(1000, '权重最大为 1000').optional(),
   enabled: z.boolean().optional(),
 });
+
+const routeBatchSchema = z.object({
+  routes: z.array(createRouteSchema).min(1, '请至少添加一条线路').max(200, '单次最多添加 200 条线路'),
+});
+
+const mergeModelsSchema = z
+  .object({
+    sourceModelIds: z.array(z.string().min(1)).min(1, '请至少选择一个要收拢的模型').max(100),
+    targetModelId: z.string().min(1).optional(),
+    newModelName: z.string().trim().min(1).max(100).optional(),
+    balanceMode: balanceModeSchema.optional(),
+    strategy: strategySchema.optional(),
+  })
+  .refine((v) => Boolean(v.targetModelId || v.newModelName), { message: '请指定目标模型或填写新模型名称' });
 
 const allowedModelsSchema = z
   .array(z.string().trim().min(1, '模型名不能为空').max(100))
@@ -352,7 +377,7 @@ function routeHealthDto(snapshot: RouteHealthSnapshot): Record<string, unknown> 
   };
 }
 
-function routeDto(route: RouteRow, provider: ProviderRow | undefined, health: RouteHealthSnapshot): Record<string, unknown> {
+function routeDto(route: RouteRow, provider: ProviderRow | undefined, health: RouteHealthSnapshot, inflight = 0): Record<string, unknown> {
   return {
     id: route.id,
     modelId: route.model_id,
@@ -365,6 +390,7 @@ function routeDto(route: RouteRow, provider: ProviderRow | undefined, health: Ro
     priority: route.priority,
     weight: route.weight,
     enabled: Boolean(route.enabled),
+    inflight,
     health: routeHealthDto(health),
     createdAt: iso(route.created_at),
     updatedAt: iso(route.updated_at),
@@ -378,7 +404,7 @@ function modelDto(
   routesByModel: Map<string, RouteRow[]>,
 ): Record<string, unknown> {
   const routes = (routesByModel.get(model.id) ?? []).map((route) =>
-    routeDto(route, providers.get(route.provider_id), deps.health.snapshot(route.id)),
+    routeDto(route, providers.get(route.provider_id), deps.health.snapshot(route.id), deps.inflight.count(route.id)),
   );
   return {
     id: model.id,
@@ -386,6 +412,7 @@ function modelDto(
     displayName: model.display_name,
     description: model.description,
     strategy: model.routing_strategy,
+    balanceMode: model.balance_mode ?? null,
     enabled: Boolean(model.enabled),
     routes,
     createdAt: iso(model.created_at),
@@ -851,8 +878,13 @@ export function createAdminRouter(deps: AdminDeps): Router {
     const failed: Array<{ model: string; message: string }> = [];
     const uniqueUpstream = [...new Set(input.upstreamModels.map((m) => m.trim()).filter(Boolean))];
 
+    const unifiedTarget = input.targetModelName?.trim() || '';
+    if (unifiedTarget && (!MODEL_NAME_RE.test(unifiedTarget) || unifiedTarget.length > 100)) {
+      throw new HttpError(400, '统一对外模型名格式不正确（仅支持字母、数字及 . _ : / @ -，最长 100 字符）。', 'validation_error', { targetModelName: '格式不正确' });
+    }
+
     for (const upstreamModel of uniqueUpstream) {
-      const publicName = `${input.namePrefix}${upstreamModel}`.trim();
+      const publicName = unifiedTarget || `${input.namePrefix}${upstreamModel}`.trim();
       try {
         if (!publicName || publicName.length > 100 || !MODEL_NAME_RE.test(publicName)) {
           failed.push({ model: upstreamModel, message: `模型名「${publicName}」含不支持的字符（仅支持字母数字及 . _ : / @ -）` });
@@ -875,11 +907,12 @@ export function createAdminRouter(deps: AdminDeps): Router {
           } else {
             modelId = randomUUID();
             store.run(
-              `INSERT INTO models (id, name, display_name, description, routing_strategy, enabled, created_at, updated_at)
-               VALUES (?, ?, NULL, NULL, ?, 1, ?, ?)`,
+              `INSERT INTO models (id, name, display_name, description, routing_strategy, balance_mode, enabled, created_at, updated_at)
+               VALUES (?, ?, NULL, NULL, ?, ?, 1, ?, ?)`,
               modelId,
               publicName,
               input.modelStrategy,
+              input.balanceMode ?? null,
               now,
               now,
             );
@@ -910,6 +943,9 @@ export function createAdminRouter(deps: AdminDeps): Router {
             now,
             now,
           );
+          if (input.balanceMode !== undefined && existingModel) {
+            store.run('UPDATE models SET balance_mode = ?, updated_at = ? WHERE id = ?', input.balanceMode, Date.now(), modelId);
+          }
           store.db.exec('COMMIT');
           imported.push({ model: publicName, upstreamModel, mode });
         } catch (innerErr) {
@@ -963,18 +999,114 @@ export function createAdminRouter(deps: AdminDeps): Router {
     const id = randomUUID();
     const now = Date.now();
     store.run(
-      `INSERT INTO models (id, name, display_name, description, routing_strategy, enabled, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO models (id, name, display_name, description, routing_strategy, balance_mode, enabled, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       input.name,
       input.displayName ? input.displayName : null,
       input.description ? input.description : null,
       input.strategy,
+      input.balanceMode ?? null,
       input.enabled ? 1 : 0,
       now,
       now,
     );
     res.status(201).json(singleModelDto(deps, id));
+  });
+
+  router.post('/models/merge', (req, res) => {
+    const input = parseBody(mergeModelsSchema, req.body);
+
+    // Collect existing source models.
+    const sources = input.sourceModelIds
+      .map((id) => store.get<ModelRow>('SELECT * FROM models WHERE id = ?', id))
+      .filter((m): m is ModelRow => Boolean(m));
+    if (sources.length === 0) throw new HttpError(400, '所选模型都不存在。', 'validation_error');
+
+    let target: ModelRow | undefined;
+    if (input.targetModelId) {
+      target = getModelOrThrow(input.targetModelId);
+    } else if (input.newModelName) {
+      if (!MODEL_NAME_RE.test(input.newModelName)) {
+        throw new HttpError(400, '统一模型名只能包含字母、数字及 . _ : / @ -。', 'validation_error', { newModelName: '格式不正确' });
+      }
+      const existingByName = store.get<ModelRow>('SELECT * FROM models WHERE name = ?', input.newModelName);
+      target = existingByName;
+    }
+    if (!target) {
+      const id = randomUUID();
+      const now = Date.now();
+      store.run(
+        `INSERT INTO models (id, name, display_name, description, routing_strategy, balance_mode, enabled, created_at, updated_at)
+         VALUES (?, ?, NULL, NULL, ?, ?, 1, ?, ?)`,
+        id,
+        input.newModelName!,
+        input.strategy ?? 'priority',
+        input.balanceMode === undefined ? 'least_inflight' : input.balanceMode,
+        now,
+        now,
+      );
+      target = getModelOrThrow(id);
+    }
+
+    const sourceNames = sources.filter((s) => s.id !== target!.id).map((s) => s.name.toLowerCase());
+    let movedRoutes = 0;
+    let removedModels = 0;
+
+    store.db.exec('BEGIN');
+    try {
+      for (const source of sources) {
+        if (source.id === target.id) continue;
+        const sourceRoutes = store.all<RouteRow>('SELECT * FROM routes WHERE model_id = ?', source.id);
+        for (const r of sourceRoutes) {
+          const dup = store.get<{ id: string }>(
+            'SELECT id FROM routes WHERE model_id = ? AND provider_id = ? AND upstream_model = ? AND id != ?',
+            target.id,
+            r.provider_id,
+            r.upstream_model,
+            r.id,
+          );
+          if (dup) {
+            health.reset(r.id);
+            store.run('DELETE FROM routes WHERE id = ?', r.id);
+          } else {
+            store.run('UPDATE routes SET model_id = ?, updated_at = ? WHERE id = ?', target.id, Date.now(), r.id);
+            movedRoutes += 1;
+          }
+        }
+        deps.roundRobin.reset(source.id);
+        store.run('DELETE FROM models WHERE id = ?', source.id);
+        removedModels += 1;
+      }
+
+      if (sourceNames.length > 0) {
+        const keys = store.all<ApiKeyRow>('SELECT * FROM api_keys WHERE allowed_models IS NOT NULL');
+        for (const key of keys) {
+          const allowed = parseAllowedModels(key.allowed_models);
+          const next: string[] = [];
+          for (const name of allowed) {
+            const replacement = sourceNames.includes(name.toLowerCase()) ? target.name : name;
+            if (!next.some((n) => n.toLowerCase() === replacement.toLowerCase())) next.push(replacement);
+          }
+          store.run('UPDATE api_keys SET allowed_models = ? WHERE id = ?', JSON.stringify(next), key.id);
+        }
+      }
+
+      store.run(
+        `UPDATE models SET routing_strategy = ?, balance_mode = ?, enabled = 1, updated_at = ? WHERE id = ?`,
+        input.strategy ?? target.routing_strategy,
+        input.balanceMode === undefined ? target.balance_mode : input.balanceMode,
+        Date.now(),
+        target.id,
+      );
+      deps.roundRobin.reset(target.id);
+      store.db.exec('COMMIT');
+    } catch (error) {
+      store.db.exec('ROLLBACK');
+      throw error;
+    }
+
+    res.json({ target: singleModelDto(deps, target.id), removedModels, movedRoutes });
   });
 
   router.patch('/models/:id', (req, res) => {
@@ -996,17 +1128,18 @@ export function createAdminRouter(deps: AdminDeps): Router {
     }
     store.run(
       `UPDATE models
-          SET name = ?, display_name = ?, description = ?, routing_strategy = ?, enabled = ?, updated_at = ?
+          SET name = ?, display_name = ?, description = ?, routing_strategy = ?, balance_mode = ?, enabled = ?, updated_at = ?
         WHERE id = ?`,
       input.name ?? existing.name,
       input.displayName === undefined ? existing.display_name : input.displayName || null,
       input.description === undefined ? existing.description : input.description || null,
       input.strategy ?? existing.routing_strategy,
+      input.balanceMode === undefined ? existing.balance_mode : input.balanceMode,
       input.enabled === undefined ? existing.enabled : input.enabled ? 1 : 0,
       Date.now(),
       existing.id,
     );
-    if (input.strategy !== undefined) deps.roundRobin.reset(existing.id);
+    if (input.strategy !== undefined || input.balanceMode !== undefined) deps.roundRobin.reset(existing.id);
     res.json(singleModelDto(deps, existing.id));
   });
 
@@ -1053,7 +1186,48 @@ export function createAdminRouter(deps: AdminDeps): Router {
       now,
     );
     const route = getRouteOrThrow(id);
-    res.status(201).json(routeDto(route, provider, health.snapshot(route.id)));
+    res.status(201).json(routeDto(route, provider, health.snapshot(route.id), deps.inflight.count(route.id)));
+  });
+
+  router.post('/models/:id/routes/batch', (req, res) => {
+    const model = getModelOrThrow(req.params.id);
+    const input = parseBody(routeBatchSchema, req.body);
+    let added = 0;
+    let skipped = 0;
+    for (const item of input.routes) {
+      const provider = store.get<ProviderRow>('SELECT * FROM providers WHERE id = ?', item.providerId);
+      if (!provider) {
+        skipped += 1;
+        continue;
+      }
+      const dup = store.get<{ id: string }>(
+        'SELECT id FROM routes WHERE model_id = ? AND provider_id = ? AND upstream_model = ?',
+        model.id,
+        provider.id,
+        item.upstreamModel,
+      );
+      if (dup) {
+        skipped += 1;
+        continue;
+      }
+      const now = Date.now();
+      store.run(
+        `INSERT INTO routes (id, model_id, provider_id, upstream_model, priority, weight, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        randomUUID(),
+        model.id,
+        provider.id,
+        item.upstreamModel,
+        item.priority,
+        item.weight,
+        item.enabled ? 1 : 0,
+        now,
+        now,
+      );
+      added += 1;
+    }
+    deps.roundRobin.reset(model.id);
+    res.status(201).json({ added, skipped, model: singleModelDto(deps, model.id) });
   });
 
   router.patch('/routes/:id', (req, res) => {
@@ -1064,10 +1238,14 @@ export function createAdminRouter(deps: AdminDeps): Router {
 
     const provider = store.get<ProviderRow>('SELECT * FROM providers WHERE id = ?', nextProviderId);
     if (!provider) throw new HttpError(400, '所选供应商不存在或已被删除。', 'validation_error', { providerId: '供应商不存在' });
+    const nextModelId = input.modelId ?? existing.model_id;
+    if (!getModelOrThrow(nextModelId)) {
+      throw new HttpError(400, '目标对外模型不存在。', 'validation_error', { modelId: '模型不存在' });
+    }
 
     const duplicate = store.get<{ id: string }>(
       'SELECT id FROM routes WHERE model_id = ? AND provider_id = ? AND upstream_model = ? AND id != ?',
-      existing.model_id,
+      nextModelId,
       nextProviderId,
       nextUpstream,
       existing.id,
@@ -1080,8 +1258,9 @@ export function createAdminRouter(deps: AdminDeps): Router {
 
     store.run(
       `UPDATE routes
-          SET provider_id = ?, upstream_model = ?, priority = ?, weight = ?, enabled = ?, updated_at = ?
+          SET model_id = ?, provider_id = ?, upstream_model = ?, priority = ?, weight = ?, enabled = ?, updated_at = ?
         WHERE id = ?`,
+      nextModelId,
       nextProviderId,
       nextUpstream,
       input.priority ?? existing.priority,
@@ -1092,8 +1271,9 @@ export function createAdminRouter(deps: AdminDeps): Router {
     );
     health.reset(existing.id);
     deps.roundRobin.reset(existing.model_id);
+    if (nextModelId !== existing.model_id) deps.roundRobin.reset(nextModelId);
     const updated = getRouteOrThrow(existing.id);
-    res.json(routeDto(updated, provider, health.snapshot(updated.id)));
+    res.json(routeDto(updated, provider, health.snapshot(updated.id), deps.inflight.count(updated.id)));
   });
 
   router.delete('/routes/:id', (req, res) => {

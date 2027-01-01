@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   Boxes,
+  Layers,
   Download,
   Pencil,
   Plus,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react';
 import { adminApi, getErrorMessage, getFieldErrors } from '../api';
 import { useToast } from '../components/Toast';
+import MergeModelsModal from '../components/MergeModelsModal';
 import {
   ConfirmDialog,
   EmptyState,
@@ -26,10 +28,11 @@ import {
   PROVIDER_TYPE_LABEL,
   STRATEGY_HINT,
   STRATEGY_LABEL,
+  BALANCE_MODE_LABEL,
   formatTimeout,
 } from '../format';
 import { useNow } from '../hooks';
-import type { Model, ModelInput, Provider, Route, RouteInput, RoutingStrategy, RouteHealth } from '../types';
+import type { BalanceMode, Model, ModelInput, Provider, Route, RouteInput, RoutingStrategy, RouteHealth } from '../types';
 
 const MODEL_NAME_RE = /^[A-Za-z0-9@][A-Za-z0-9._:/@-]*$/;
 const STRATEGIES: RoutingStrategy[] = ['priority', 'weighted', 'round_robin'];
@@ -296,6 +299,7 @@ function RouteFormModal({
   model,
   route,
   providers,
+  allModels,
   onClose,
   onSaved,
 }: {
@@ -303,10 +307,12 @@ function RouteFormModal({
   model: Model | null;
   route: Route | null;
   providers: Provider[];
+  allModels: Model[];
   onClose: () => void;
   onSaved: () => void;
 }) {
   const { toast } = useToast();
+  const [targetModelId, setTargetModelId] = useState('');
   const [providerId, setProviderId] = useState('');
   const [upstreamModel, setUpstreamModel] = useState('');
   const [priority, setPriority] = useState('1');
@@ -322,6 +328,7 @@ function RouteFormModal({
 
   useEffect(() => {
     if (!open) return;
+    setTargetModelId(route?.modelId ?? model?.id ?? '');
     setProviderId(route?.providerId ?? providers.find((p) => p.enabled)?.id ?? providers[0]?.id ?? '');
     setUpstreamModel(route?.upstreamModel ?? '');
     setPriority(String(route?.priority ?? 1));
@@ -394,7 +401,7 @@ function RouteFormModal({
         weight: weightNumber,
         enabled,
       };
-      if (route) await adminApi.updateRoute(route.id, payload);
+      if (route) await adminApi.updateRoute(route.id, { ...payload, modelId: targetModelId || undefined });
       else await adminApi.createRoute(model.id, payload);
       toast(route ? '线路已更新' : '线路已添加', 'success');
       onSaved();
@@ -448,6 +455,21 @@ function RouteFormModal({
             </div>
           )}
 
+          {route && allModels.length > 0 && (
+            <Field label="所属对外模型（可迁移归属）" hint="把这条线路挂到其它一对多模型池下。">
+              <select
+                className="select"
+                value={targetModelId}
+                onChange={(e) => setTargetModelId(e.target.value)}
+              >
+                {allModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
           <Field label="供应商" required error={fieldErrors.providerId}>
             <select
               className={cn('select', fieldErrors.providerId && 'is-invalid')}
@@ -592,6 +614,8 @@ export default function ModelsPage() {
   >(null);
   const [deleting, setDeleting] = useState(false);
   const [togglingRouteId, setTogglingRouteId] = useState<string | null>(null);
+  const [mergeModal, setMergeModal] = useState<{ open: boolean; targetId: string | null }>({ open: false, targetId: null });
+  const [balanceChangingId, setBalanceChangingId] = useState<string | null>(null);
   const [togglingModelId, setTogglingModelId] = useState<string | null>(null);
 
   const load = useCallback(async (silent = false) => {
@@ -622,7 +646,7 @@ export default function ModelsPage() {
   useEffect(() => {
     const id = window.setInterval(() => {
       if (document.visibilityState === 'visible') void load(true);
-    }, 8_000);
+    }, 3_000);
     return () => window.clearInterval(id);
   }, [load]);
 
@@ -638,6 +662,22 @@ export default function ModelsPage() {
     const timer = window.setTimeout(() => void load(true), Math.max(300, delay));
     return () => window.clearTimeout(timer);
   }, [models, load]);
+
+  const handleChangeBalance = async (model: Model, next: BalanceMode | null) => {
+    setBalanceChangingId(model.id);
+    try {
+      await adminApi.updateModel(model.id, { balanceMode: next });
+      toast(
+        next ? `已开启「${model.name}」的${BALANCE_MODE_LABEL[next]}模式` : `已关闭「${model.name}」的负载均衡，恢复${STRATEGY_LABEL[model.strategy]}策略`,
+        'success',
+      );
+      await load(true);
+    } catch (err) {
+      toast(getErrorMessage(err), 'error');
+    } finally {
+      setBalanceChangingId(null);
+    }
+  };
 
   const openRouteModal = (model: Model, route: Route | null = null) => {
     if (providers.length === 0) {
@@ -698,7 +738,7 @@ export default function ModelsPage() {
       <PageHeader
         title="模型与线路"
         eyebrow="Models & Routing"
-        description="对外模型名对客户端可见。每个模型可以绑定多条上游线路，按所选策略调度，并在上游失败时自动切换。"
+        description="一对多模型池：一个对外模型可挂多家供应商的不同上游线路；开启负载均衡后自动在多条线路间分摊流量并在失败时切换。"
         actions={
           <>
             <button
@@ -710,6 +750,16 @@ export default function ModelsPage() {
               aria-label="刷新"
             >
               <RefreshCw className={cn('h-4 w-4', refreshing && 'animate-spin-slow')} />
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setMergeModal({ open: true, targetId: null })}
+              disabled={!models || models.length < 2}
+              title={models && models.length >= 2 ? '将多个模型收拢合并为一个负载均衡模型' : '至少有两个模型时可收拢合并'}
+            >
+              <Layers className="h-4 w-4" />
+              收拢合并模型
             </button>
             <button type="button" className="btn btn-primary" onClick={() => setModelModal({ open: true, model: null })}>
               <Plus className="h-4 w-4" />
@@ -762,7 +812,11 @@ export default function ModelsPage() {
                           {model.name}
                         </h2>
                         {!model.enabled && <span className="badge badge-neutral">已停用</span>}
-                        <span className="badge badge-violet">{STRATEGY_LABEL[model.strategy]}</span>
+                        {model.balanceMode ? (
+                          <span className="badge badge-info">负载均衡 · {BALANCE_MODE_LABEL[model.balanceMode]}</span>
+                        ) : (
+                          <span className="badge badge-violet">{STRATEGY_LABEL[model.strategy]}</span>
+                        )}
                         <span className={cn('badge', enabledRoutes > 0 ? 'badge-neutral' : 'badge-warning')}>
                           {enabledRoutes} / {model.routes.length} 条线路可用
                         </span>
@@ -787,6 +841,22 @@ export default function ModelsPage() {
                         size="sm"
                       />
                     </div>
+                    <div className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.02] px-2" title="一对多负载均衡配置">
+                      <Layers className="h-3.5 w-3.5 text-cyan-300" />
+                      <select
+                        className="h-7 bg-transparent pr-1 text-xs text-slate-200 outline-none"
+                        value={model.balanceMode ?? ''}
+                        onChange={(e) => void handleChangeBalance(model, (e.target.value || null) as BalanceMode | null)}
+                        disabled={balanceChangingId === model.id}
+                        aria-label={`配置 ${model.name} 的负载均衡`}
+                        title="配置多线路负载均衡方式（开启后所有启用线路作为同一资源池分摊流量）"
+                      >
+                        <option value="">主备：{STRATEGY_LABEL[model.strategy]}</option>
+                        <option value="least_inflight">自适应均衡（最少在途）</option>
+                        <option value="weighted">按权重均衡</option>
+                        <option value="round_robin">轮询均衡</option>
+                      </select>
+                    </div>
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
@@ -794,6 +864,15 @@ export default function ModelsPage() {
                     >
                       <Plus className="h-3.5 w-3.5" />
                       添加线路
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon btn-sm"
+                      title="将其它模型收拢合并到此模型"
+                      aria-label={`收拢合并到 ${model.name}`}
+                      onClick={() => setMergeModal({ open: true, targetId: model.id })}
+                    >
+                      <Layers className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
@@ -856,7 +935,10 @@ export default function ModelsPage() {
                         <div className="mt-2 flex items-center gap-2 text-xs text-slate-500">
                           <span className="shrink-0">上游模型</span>
                           <span className="min-w-0 break-all font-mono text-[11.5px] text-slate-300">{route.upstreamModel}</span>
-                          <span className="ml-auto shrink-0 font-mono text-[11px] text-slate-500">权重 ×{route.weight}</span>
+                          <span className="ml-auto shrink-0 font-mono text-[11px] text-slate-500">
+                            权重 ×{route.weight}
+                            <span className={route.inflight > 0 ? 'text-cyan-300' : ''}> · 在途 {route.inflight ?? 0}</span>
+                          </span>
                         </div>
                         {!route.providerEnabled && (
                           <p className="mt-1 text-[11px] text-amber-300/80">供应商已停用，线路不会被路由</p>
@@ -936,6 +1018,9 @@ export default function ModelsPage() {
                               <span className="font-mono text-[12px] tabular-nums text-slate-400">
                                 ×{route.weight}
                               </span>
+                              <div className={cn('mt-0.5 text-[10.5px] tabular-nums', route.inflight > 0 ? 'font-medium text-cyan-300' : 'text-slate-600')}>
+                                在途 {route.inflight ?? 0}
+                              </div>
                             </td>
                             <td>
                               {route.providerDegraded ? (
@@ -1009,9 +1094,20 @@ export default function ModelsPage() {
         model={routeModal?.model ?? null}
         route={routeModal?.route ?? null}
         providers={providers}
+        allModels={models ?? []}
         onClose={() => setRouteModal(null)}
         onSaved={() => {
           setRouteModal(null);
+          void load(true);
+        }}
+      />
+
+      <MergeModelsModal
+        open={mergeModal.open}
+        models={models ?? []}
+        initialTargetId={mergeModal.targetId}
+        onClose={() => setMergeModal({ open: false, targetId: null })}
+        onDone={() => {
           void load(true);
         }}
       />

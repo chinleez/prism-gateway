@@ -10,7 +10,7 @@ import { Store, type ProviderRow } from './db.js';
 import { createGatewayRouter } from './gateway/gateway.js';
 import { HealthRegistry } from './gateway/health.js';
 import { AccountRecoveryManager } from './gateway/recovery.js';
-import { RoundRobinCounters } from './gateway/router.js';
+import { InflightTracker, RoundRobinCounters } from './gateway/router.js';
 import { HttpError, sendAdminError, sendOpenAIError } from './http.js';
 import { UpdateManager } from './update.js';
 import { anthropicErrorTypeFromStatus, sendAnthropicError } from './gateway/openai-to-anthropic.js';
@@ -76,6 +76,7 @@ export function createApp(overrides: Partial<AppConfig> = {}): AppInstance {
   }
   const health = new HealthRegistry(config.breakerThreshold, config.breakerCooldownMs);
   const roundRobin = new RoundRobinCounters();
+  const inflight = new InflightTracker();
   const recovery = new AccountRecoveryManager({ store, box, health, config });
   recovery.start();
 
@@ -97,7 +98,7 @@ export function createApp(overrides: Partial<AppConfig> = {}): AppInstance {
   });
 
   const updates = new UpdateManager({ dataDir: config.dataDir });
-  const deps = { store, box, health, roundRobin, recovery, updates, config };
+  const deps = { store, box, health, roundRobin, inflight, recovery, updates, config };
   app.use('/v1', express.json({ limit: '25mb' }), createGatewayRouter(deps));
   app.use('/api/admin', express.json({ limit: '1mb' }), createAdminRouter(deps));
 

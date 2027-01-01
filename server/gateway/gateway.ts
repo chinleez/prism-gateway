@@ -5,7 +5,7 @@ import { errorMessage, sendOpenAIError } from '../http.js';
 import { dispatchRequest, logUnroutedFailure, type GatewayDeps } from './proxy.js';
 import { dispatchImagesGenerations, dispatchResponses } from './extra-endpoints.js';
 import { anthropicErrorTypeFromStatus, sendAnthropicError } from './openai-to-anthropic.js';
-import { loadCandidates, orderCandidates } from './router.js';
+import { effectiveStrategy, loadCandidates, orderCandidates } from './router.js';
 
 const RATE_WINDOW_MS = 60_000;
 
@@ -336,8 +336,8 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
       return;
     }
 
-    const start = model.routing_strategy === 'round_robin' ? deps.roundRobin.next(model.id) : 0;
-    const ordered = orderCandidates(candidates, model.routing_strategy, start);
+    const start = effectiveStrategy(model) === 'round_robin' ? deps.roundRobin.next(model.id) : 0;
+    const ordered = orderCandidates(candidates, effectiveStrategy(model), start, Math.random, (id) => deps.inflight.count(id));
     await dispatchRequest(
       deps,
       { req, res, endpoint: 'chat.completions', model, stream, body: payload, apiKey },
@@ -394,8 +394,8 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
       return;
     }
 
-    const start = model.routing_strategy === 'round_robin' ? deps.roundRobin.next(model.id) : 0;
-    const ordered = orderCandidates(eligible, model.routing_strategy, start);
+    const start = effectiveStrategy(model) === 'round_robin' ? deps.roundRobin.next(model.id) : 0;
+    const ordered = orderCandidates(eligible, effectiveStrategy(model), start, Math.random, (id) => deps.inflight.count(id));
     await dispatchRequest(deps, { req, res, endpoint: 'embeddings', model, stream: false, body: payload, apiKey }, ordered);
   });
 
@@ -440,8 +440,8 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
       return;
     }
 
-    const start = model.routing_strategy === 'round_robin' ? deps.roundRobin.next(model.id) : 0;
-    const ordered = orderCandidates(candidates, model.routing_strategy, start);
+    const start = effectiveStrategy(model) === 'round_robin' ? deps.roundRobin.next(model.id) : 0;
+    const ordered = orderCandidates(candidates, effectiveStrategy(model), start, Math.random, (id) => deps.inflight.count(id));
     await dispatchResponses(
       deps,
       { req, res, endpoint: 'responses', model, stream, body: payload, apiKey },
@@ -489,8 +489,8 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
       return;
     }
 
-    const start = model.routing_strategy === 'round_robin' ? deps.roundRobin.next(model.id) : 0;
-    const ordered = orderCandidates(eligible, model.routing_strategy, start);
+    const start = effectiveStrategy(model) === 'round_robin' ? deps.roundRobin.next(model.id) : 0;
+    const ordered = orderCandidates(eligible, effectiveStrategy(model), start, Math.random, (id) => deps.inflight.count(id));
     const stream = payload.stream === true;
     await dispatchImagesGenerations(
       deps,
@@ -539,8 +539,8 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
       return;
     }
 
-    const start = model.routing_strategy === 'round_robin' ? deps.roundRobin.next(model.id) : 0;
-    const ordered = orderCandidates(candidates, model.routing_strategy, start);
+    const start = effectiveStrategy(model) === 'round_robin' ? deps.roundRobin.next(model.id) : 0;
+    const ordered = orderCandidates(candidates, effectiveStrategy(model), start, Math.random, (id) => deps.inflight.count(id));
     await dispatchRequest(
       deps,
       { req, res, endpoint: 'messages', model, stream, body: payload, apiKey, clientFormat: 'anthropic' },

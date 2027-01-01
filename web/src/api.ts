@@ -1,5 +1,6 @@
 import type {
   AdminUser,
+  BalanceMode,
   ApiKeyItem,
   CreatedApiKey,
   KeyInput,
@@ -11,7 +12,9 @@ import type {
   ProviderInput,
   ProviderProbeResult,
   ProviderTestResult,
+  MergeModelsResult,
   RequestLog,
+  RouteBatchResult,
   RoutingStrategy,
   Route,
   RouteInput,
@@ -164,6 +167,8 @@ export const adminApi = {
       priority?: number;
       weight?: number;
       namePrefix?: string;
+      targetModelName?: string;
+      balanceMode?: BalanceMode | null;
     },
   ) => request<ImportModelsResult>(`/providers/${encodeURIComponent(providerId)}/import-models`, { method: 'POST', body: payload }),
 
@@ -177,6 +182,18 @@ export const adminApi = {
     request<Route>(`/models/${encodeURIComponent(modelId)}/routes`, { method: 'POST', body: payload }),
   updateRoute: (routeId: string, payload: RouteInput) =>
     request<Route>(`/routes/${encodeURIComponent(routeId)}`, { method: 'PATCH', body: payload }),
+  batchAddRoutes: (modelId: string, routes: RouteInput[]) =>
+    request<RouteBatchResult>(`/models/${encodeURIComponent(modelId)}/routes/batch`, {
+      method: 'POST',
+      body: { routes },
+    }),
+  mergeModels: (payload: {
+    sourceModelIds: string[];
+    targetModelId?: string;
+    newModelName?: string;
+    balanceMode?: BalanceMode | null;
+    strategy?: RoutingStrategy;
+  }) => request<MergeModelsResult>('/models/merge', { method: 'POST', body: payload }),
   deleteRoute: (routeId: string) =>
     request<{ ok: boolean }>(`/routes/${encodeURIComponent(routeId)}`, { method: 'DELETE' }),
 

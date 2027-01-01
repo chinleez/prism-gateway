@@ -36,7 +36,7 @@ import {
   sendAnthropicError,
 } from './openai-to-anthropic.js';
 import type { AccountRecoveryManager } from './recovery.js';
-import { orderCandidates, type RouteCandidate, type RoundRobinCounters } from './router.js';
+import { orderCandidates, type InflightTracker, type RouteCandidate, type RoundRobinCounters } from './router.js';
 import { extractOpenAIUsage, OpenAIStreamTracker, sseData, type Usage } from './sse.js';
 
 const MAX_ERROR_BODY = 64 * 1024;
@@ -48,6 +48,7 @@ export interface GatewayDeps {
   health: HealthRegistry;
   recovery: AccountRecoveryManager;
   roundRobin: RoundRobinCounters;
+  inflight: InflightTracker;
   config: AppConfig;
 }
 
@@ -591,128 +592,133 @@ export async function dispatchRequest(
     // If this account was degraded by an earlier route in this very request, never route to it again.
     if (degradedProviders.has(candidate.provider.id)) continue;
 
-    attempts += 1;
-    lastCandidate = candidate;
-
-    let resolved: ResolvedProvider;
+    deps.inflight.inc(candidate.route.id);
     try {
-      resolved = resolveProvider(candidate.provider, deps.box);
-    } catch (error) {
-      const message = error instanceof ProviderSecretError ? error.message : `读取供应商配置失败：${errorMessage(error)}`;
-      lastResult = { kind: 'retry', status: null, error: message };
-      deps.health.recordFailure(candidate.route.id, message);
-      continue;
-    }
+      attempts += 1;
+      lastCandidate = candidate;
 
-    let payload: PreparedUpstreamRequest;
-    try {
-      if (ctx.endpoint === 'messages') {
-        if (candidate.provider.type === 'anthropic') {
-          payload = prepareNativeAnthropicRequest(
+      let resolved: ResolvedProvider;
+      try {
+        resolved = resolveProvider(candidate.provider, deps.box);
+      } catch (error) {
+        const message = error instanceof ProviderSecretError ? error.message : `读取供应商配置失败：${errorMessage(error)}`;
+        lastResult = { kind: 'retry', status: null, error: message };
+        deps.health.recordFailure(candidate.route.id, message);
+        continue;
+      }
+
+      let payload: PreparedUpstreamRequest;
+      try {
+        if (ctx.endpoint === 'messages') {
+          if (candidate.provider.type === 'anthropic') {
+            payload = prepareNativeAnthropicRequest(
+              resolved,
+              candidate.route,
+              ctx.body,
+              ctx.stream,
+              ctx.req.headers,
+            );
+          } else {
+            const converted = anthropicToOpenAIRequest(ctx.body, candidate.route.upstream_model, ctx.stream);
+            payload = prepareUpstreamRequest('chat.completions', resolved, candidate.route, converted, ctx.stream);
+          }
+        } else {
+          payload = prepareUpstreamRequest(
+            ctx.endpoint,
             resolved,
             candidate.route,
             ctx.body,
-            ctx.stream,
-            ctx.req.headers,
+            ctx.stream && ctx.endpoint !== 'embeddings',
           );
-        } else {
-          const converted = anthropicToOpenAIRequest(ctx.body, candidate.route.upstream_model, ctx.stream);
-          payload = prepareUpstreamRequest('chat.completions', resolved, candidate.route, converted, ctx.stream);
         }
-      } else {
-        payload = prepareUpstreamRequest(
-          ctx.endpoint,
-          resolved,
-          candidate.route,
-          ctx.body,
-          ctx.stream && ctx.endpoint !== 'embeddings',
-        );
+      } catch (error) {
+        lastResult = {
+          kind: 'failure_response',
+          status: 400,
+          info: {
+            message: errorMessage(error),
+            type: 'invalid_request_error',
+            code: 'invalid_request',
+            param: null,
+          },
+        };
+        break;
       }
-    } catch (error) {
-      lastResult = {
-        kind: 'failure_response',
-        status: 400,
-        info: {
-          message: errorMessage(error),
-          type: 'invalid_request_error',
-          code: 'invalid_request',
-          param: null,
-        },
-      };
-      break;
+
+      const result = await runAttempt(deps, ctx, candidate, payload);
+      lastResult = result;
+      const fields = candidateLogFields(candidate);
+      const latencyMs = Date.now() - startedAt;
+
+      if (result.kind === 'success') {
+        if (result.streamError) deps.health.recordFailure(candidate.route.id, result.streamError);
+        else if (!result.abortedByClient) deps.health.recordSuccess(candidate.route.id);
+
+        const aborted = Boolean(result.abortedByClient);
+        writeLog(deps, {
+          ...baseLog,
+          ...fields,
+          statusCode: result.status,
+          success: !aborted && !result.streamError,
+          latencyMs,
+          upstreamLatencyMs: result.upstreamLatencyMs,
+          firstTokenMs: result.firstTokenMs,
+          usage: result.usage,
+          streamed: result.streamed,
+          attempts,
+          error: result.streamError ?? (aborted ? '客户端提前断开连接' : null),
+        });
+        return;
+      }
+
+      if (result.kind === 'client_abort') {
+        writeLog(deps, {
+          ...baseLog,
+          ...fields,
+          statusCode: 499,
+          success: false,
+          latencyMs,
+          upstreamLatencyMs: null,
+          firstTokenMs: null,
+          usage: null,
+          streamed: false,
+          attempts,
+          error: '客户端提前断开连接',
+        });
+        return;
+      }
+
+      if (result.kind === 'failure_response') {
+        sendProxyError(ctx, result.status, result.info.message, result.info.type, result.info.code, result.info.param ?? null);
+        writeLog(deps, {
+          ...baseLog,
+          ...fields,
+          statusCode: result.status,
+          success: false,
+          latencyMs,
+          upstreamLatencyMs: null,
+          firstTokenMs: null,
+          usage: null,
+          streamed: false,
+          attempts,
+          error: `HTTP ${result.status}：${result.info.message}`,
+        });
+        return;
+      }
+
+      // retryable failure: update breaker, maybe degrade the account, and continue with the next candidate
+      deps.health.recordFailure(candidate.route.id, result.error);
+      const consecutive = deps.health.snapshot(candidate.route.id).failures;
+      const degraded = deps.recovery.recordUpstreamFailure(
+        candidate.provider.id,
+        result.status,
+        result.error,
+        consecutive,
+      );
+      if (degraded) degradedProviders.add(candidate.provider.id);
+    } finally {
+      deps.inflight.dec(candidate.route.id);
     }
-
-    const result = await runAttempt(deps, ctx, candidate, payload);
-    lastResult = result;
-    const fields = candidateLogFields(candidate);
-    const latencyMs = Date.now() - startedAt;
-
-    if (result.kind === 'success') {
-      if (result.streamError) deps.health.recordFailure(candidate.route.id, result.streamError);
-      else if (!result.abortedByClient) deps.health.recordSuccess(candidate.route.id);
-
-      const aborted = Boolean(result.abortedByClient);
-      writeLog(deps, {
-        ...baseLog,
-        ...fields,
-        statusCode: result.status,
-        success: !aborted && !result.streamError,
-        latencyMs,
-        upstreamLatencyMs: result.upstreamLatencyMs,
-        firstTokenMs: result.firstTokenMs,
-        usage: result.usage,
-        streamed: result.streamed,
-        attempts,
-        error: result.streamError ?? (aborted ? '客户端提前断开连接' : null),
-      });
-      return;
-    }
-
-    if (result.kind === 'client_abort') {
-      writeLog(deps, {
-        ...baseLog,
-        ...fields,
-        statusCode: 499,
-        success: false,
-        latencyMs,
-        upstreamLatencyMs: null,
-        firstTokenMs: null,
-        usage: null,
-        streamed: false,
-        attempts,
-        error: '客户端提前断开连接',
-      });
-      return;
-    }
-
-    if (result.kind === 'failure_response') {
-      sendProxyError(ctx, result.status, result.info.message, result.info.type, result.info.code, result.info.param ?? null);
-      writeLog(deps, {
-        ...baseLog,
-        ...fields,
-        statusCode: result.status,
-        success: false,
-        latencyMs,
-        upstreamLatencyMs: null,
-        firstTokenMs: null,
-        usage: null,
-        streamed: false,
-        attempts,
-        error: `HTTP ${result.status}：${result.info.message}`,
-      });
-      return;
-    }
-
-    // retryable failure: update breaker, maybe degrade the account, and continue with the next candidate
-    deps.health.recordFailure(candidate.route.id, result.error);
-    const consecutive = deps.health.snapshot(candidate.route.id).failures;
-    const degraded = deps.recovery.recordUpstreamFailure(
-      candidate.provider.id,
-      result.status,
-      result.error,
-      consecutive,
-    );
-    if (degraded) degradedProviders.add(candidate.provider.id);
   }
 
   const latencyMs = Date.now() - startedAt;

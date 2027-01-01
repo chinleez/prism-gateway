@@ -7,6 +7,7 @@ GitHub：<https://github.com/chinleez/prism-gateway> · License：MIT
 
 - **四种协议入口**：OpenAI Chat（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`，给 Codex）、Anthropic 原生（`/v1/messages`，给 Claude Code）、图像与向量（`/v1/images/generations`、`/v1/embeddings`），外加 `/v1/models`（按请求头自动返回 OpenAI 或 Anthropic 格式）。
 - **跨协议调度**：同一个对外模型可绑多家上游线路；客户端用哪种格式，上游是哪种格式都可以，自动双向转换（工具调用、thinking、流式都支持）。
+- **可配置的一对多模型池与负载均衡**：一个对外模型名可绑定 N 条线路（每条线路独立配置供应商、上游模型名、权重、优先级、启停），所有对外协议自动路由。支持四种模式：`priority` 主备、`balanceMode` 池化负载均衡（`自适应均衡（最少在途）`、`按权重均衡`、`轮询均衡`）。「模型与线路」页支持开启/切换负载均衡、一键「收拢合并模型」（多模型合并为一个并去重、密钥白名单同步）、线路迁移归属；批量导入也可指定统一对外模型名直接收拢成一对多。
 - **故障转移 + 账号自动降级恢复**：限流（429）/鉴权异常（401/403）默认 1 次、服务异常（5xx/超时）连续 3 次即降级整个账号并停止调度；后台按退避节奏循环探活，**探活恢复才自动提回，没恢复永不调度**。修改密钥后自动解除降级。
 - **管理台**：深色/浅色主题一键切换、手机端自适应、各账号 TPS（输出 tok/s）排行、实时降级探活倒计时、请求日志与 Token/延迟统计。
 - **自动拉取批量导入**：添加供应商后自动拉取其 `/models` 模型列表，多选一键创建模型与线路；同名对外模型自动追加多供应商线路。
@@ -90,7 +91,9 @@ curl -fsSL https://raw.githubusercontent.com/chinleez/prism-gateway/main/install
 
 ## 路由与降级规则（简要）
 
-- 三种策略：`priority`（优先级优先，默认）、`weighted`（按权重随机）、`round_robin`（轮询），请求失败自动切换下一条线路。
+- 普通路由策略（`routing_strategy`）：`priority` 主备优先、`weighted` 按权重随机、`round_robin` 轮询，失败自动切换下一条。
+- **负载均衡池模式（`balanceMode`）**：开启后所有启用线路视为同一资源池，不再按优先级只打第一家——`least_inflight` 按「在途请求数 ÷ 权重」自适应分流（繁忙/慢的上游自动少分）、`weighted` 按权重比例分摊、`round_robin` 依次轮询。可用「模型与线路」卡片下拉框或接口 `PATCH /api/admin/models/:id` 传 `{ "balanceMode": "least_inflight" }` 配置；传 `null` 关闭。
+- **一对多与收拢接口**：`POST /api/admin/models/:id/routes/batch` 批量挂多条线路；`PATCH /api/admin/routes/:id` 传 `modelId` 迁移线路所属模型；`POST /api/admin/models/merge` 把多个模型收拢合并（自动去重并同步 API 密钥白名单）。
 - 账号降级后后台循环探活：默认 `15s → 30s → 60s → 120s`（封顶）退避；401/403 用 `/models` 探测，429/5xx 用 `max_tokens: 1` 最小推理探测真实配额。也可用页面上的「手动降级 / 恢复调度 / 立即检测恢复」干预。
 - 404（上游模型名写错）只冷却单条线路，不降级整个账号。长期不用某账号请用「启用」开关停用。
 

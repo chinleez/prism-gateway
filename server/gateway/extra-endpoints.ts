@@ -206,92 +206,96 @@ export async function dispatchResponses(
     if (degradedProviders.has(candidate.provider.id)) continue;
     if (compact && candidate.provider.type !== 'openai') continue;
 
-    attempts += 1;
-    lastCandidate = candidate;
-
-    let resolved: ResolvedProvider;
+    deps.inflight.inc(candidate.route.id);
     try {
-      resolved = resolveProvider(candidate.provider, deps.box);
-    } catch (error) {
-      lastError = {
-        status: 502,
-        message: error instanceof ProviderSecretError ? error.message : errorMessage(error),
-        type: 'api_error',
-        code: 'upstream_unavailable',
+      attempts += 1;
+      lastCandidate = candidate;
+
+      let resolved: ResolvedProvider;
+      try {
+        resolved = resolveProvider(candidate.provider, deps.box);
+      } catch (error) {
+        lastError = {
+          status: 502,
+          message: error instanceof ProviderSecretError ? error.message : errorMessage(error),
+          type: 'api_error',
+          code: 'upstream_unavailable',
+        };
+        deps.health.recordFailure(candidate.route.id, lastError.message);
+        continue;
+      }
+
+      const timeoutMs = candidate.provider.timeout_ms || deps.config.upstreamTimeoutMs;
+      const timer = makeTimedFetch(timeoutMs);
+      const onClose = () => {
+        if (!ctx.res.writableEnded) timer.controller.abort();
       };
-      deps.health.recordFailure(candidate.route.id, lastError.message);
-      continue;
-    }
+      ctx.res.on('close', onClose);
 
-    const timeoutMs = candidate.provider.timeout_ms || deps.config.upstreamTimeoutMs;
-    const timer = makeTimedFetch(timeoutMs);
-    const onClose = () => {
-      if (!ctx.res.writableEnded) timer.controller.abort();
-    };
-    ctx.res.on('close', onClose);
+      try {
+        const modes: Array<'native' | 'bridge'> =
+          !compact && candidate.provider.type === 'openai' ? ['native', 'bridge'] : ['bridge'];
 
-    try {
-      const modes: Array<'native' | 'bridge'> =
-        !compact && candidate.provider.type === 'openai' ? ['native', 'bridge'] : ['bridge'];
+        for (const mode of modes) {
+          try {
+            const outcome = await runResponsesMode(deps, ctx, candidate, resolved, timer, mode, compact);
+            timer.clear();
+            if (outcome.statusCode === 404 && mode === 'native' && modes.includes('bridge')) {
+              // /responses missing on upstream -> try chat bridge on same provider without logging an intermediate failure.
+              continue;
+            }
 
-      for (const mode of modes) {
-        try {
-          const outcome = await runResponsesMode(deps, ctx, candidate, resolved, timer, mode, compact);
-          timer.clear();
-          if (outcome.statusCode === 404 && mode === 'native' && modes.includes('bridge')) {
-            // /responses missing on upstream -> try chat bridge on same provider without logging an intermediate failure.
-            continue;
+            if (outcome.clientHandled) {
+              const ok = outcome.statusCode >= 200 && outcome.statusCode < 300 && outcome.success;
+              if (ok) deps.health.recordSuccess(candidate.route.id);
+              else deps.health.recordFailure(candidate.route.id, outcome.error ?? 'stream error');
+              logCommon(deps, ctx, { startedAt, attempts, requestId: ctx.req.requestId, candidate }, { ...outcome, statusCode: outcome.statusCode, error: ok ? null : outcome.error });
+              return;
+            }
+
+            // Non-stream error response (status >= 400, clientHandled=false).
+            const msg = outcome.error ?? `HTTP ${outcome.statusCode}`;
+            if (!isFailoverStatus(outcome.statusCode)) {
+              logCommon(deps, ctx, { startedAt, attempts, requestId: ctx.req.requestId, candidate }, { ...outcome, statusCode: outcome.statusCode, error: msg });
+              sendOpenAIError(ctx.res, outcome.statusCode, msg.replace(/^HTTP \d+：/, ''), 'invalid_request_error', 'invalid_request');
+              return;
+            }
+
+            deps.health.recordFailure(candidate.route.id, msg);
+            const consecutive = deps.health.snapshot(candidate.route.id).failures;
+            const degraded = deps.recovery.recordUpstreamFailure(candidate.provider.id, outcome.statusCode, msg, consecutive);
+            if (degraded) degradedProviders.add(candidate.provider.id);
+            lastError = {
+              status: outcome.statusCode,
+              message: msg,
+              type: outcome.statusCode === 429 ? 'rate_limit_error' : 'api_error',
+              code: outcome.statusCode === 429 ? 'upstream_rate_limited' : 'upstream_unavailable',
+            };
+            break;
+          } catch (error) {
+            timer.clear();
+            const timedOut = timer.timedOut();
+            if (ctx.res.destroyed || ctx.res.writableEnded) {
+              logCommon(deps, ctx, { startedAt, attempts, requestId: ctx.req.requestId, candidate }, { statusCode: ctx.res.writableEnded ? 200 : 499, success: ctx.res.writableEnded, usage: null, error: ctx.res.writableEnded ? null : '客户端提前断开连接', upstreamLatencyMs: null, firstTokenMs: null });
+              return;
+            }
+            const msg = timedOut ? `上游响应超时（${timeoutMs}ms）` : `网络请求失败：${cleanError(errorMessage(error), 300)}`;
+            deps.health.recordFailure(candidate.route.id, msg);
+            const consecutive = deps.health.snapshot(candidate.route.id).failures;
+            const degraded = deps.recovery.recordUpstreamFailure(candidate.provider.id, null, msg, consecutive);
+            if (degraded) degradedProviders.add(candidate.provider.id);
+            lastError = { status: timedOut ? 504 : 502, message: msg, type: 'api_error', code: timedOut ? 'upstream_timeout' : 'upstream_unavailable' };
+            break;
           }
-
-          if (outcome.clientHandled) {
-            const ok = outcome.statusCode >= 200 && outcome.statusCode < 300 && outcome.success;
-            if (ok) deps.health.recordSuccess(candidate.route.id);
-            else deps.health.recordFailure(candidate.route.id, outcome.error ?? 'stream error');
-            logCommon(deps, ctx, { startedAt, attempts, requestId: ctx.req.requestId, candidate }, { ...outcome, statusCode: outcome.statusCode, error: ok ? null : outcome.error });
-            return;
-          }
-
-          // Non-stream error response (status >= 400, clientHandled=false).
-          const msg = outcome.error ?? `HTTP ${outcome.statusCode}`;
-          if (!isFailoverStatus(outcome.statusCode)) {
-            logCommon(deps, ctx, { startedAt, attempts, requestId: ctx.req.requestId, candidate }, { ...outcome, statusCode: outcome.statusCode, error: msg });
-            sendOpenAIError(ctx.res, outcome.statusCode, msg.replace(/^HTTP \d+：/, ''), 'invalid_request_error', 'invalid_request');
-            return;
-          }
-
-          deps.health.recordFailure(candidate.route.id, msg);
-          const consecutive = deps.health.snapshot(candidate.route.id).failures;
-          const degraded = deps.recovery.recordUpstreamFailure(candidate.provider.id, outcome.statusCode, msg, consecutive);
-          if (degraded) degradedProviders.add(candidate.provider.id);
-          lastError = {
-            status: outcome.statusCode,
-            message: msg,
-            type: outcome.statusCode === 429 ? 'rate_limit_error' : 'api_error',
-            code: outcome.statusCode === 429 ? 'upstream_rate_limited' : 'upstream_unavailable',
-          };
-          break;
-        } catch (error) {
-          timer.clear();
-          const timedOut = timer.timedOut();
-          if (ctx.res.destroyed || ctx.res.writableEnded) {
-            logCommon(deps, ctx, { startedAt, attempts, requestId: ctx.req.requestId, candidate }, { statusCode: ctx.res.writableEnded ? 200 : 499, success: ctx.res.writableEnded, usage: null, error: ctx.res.writableEnded ? null : '客户端提前断开连接', upstreamLatencyMs: null, firstTokenMs: null });
-            return;
-          }
-          const msg = timedOut ? `上游响应超时（${timeoutMs}ms）` : `网络请求失败：${cleanError(errorMessage(error), 300)}`;
-          deps.health.recordFailure(candidate.route.id, msg);
-          const consecutive = deps.health.snapshot(candidate.route.id).failures;
-          const degraded = deps.recovery.recordUpstreamFailure(candidate.provider.id, null, msg, consecutive);
-          if (degraded) degradedProviders.add(candidate.provider.id);
-          lastError = { status: timedOut ? 504 : 502, message: msg, type: 'api_error', code: timedOut ? 'upstream_timeout' : 'upstream_unavailable' };
-          break;
         }
+      } finally {
+        timer.clear();
+        ctx.res.off('close', onClose);
       }
     } finally {
-      timer.clear();
-      ctx.res.off('close', onClose);
+      deps.inflight.dec(candidate.route.id);
     }
   }
-
   if (ctx.res.destroyed) {
     writeLog(deps, {
       providerId: lastCandidate?.provider.id ?? null,
@@ -615,94 +619,131 @@ export async function dispatchImagesGenerations(
     if (ctx.res.destroyed) break;
     if (candidate.provider.type !== 'openai' || degradedProviders.has(candidate.provider.id)) continue;
 
-    attempts += 1;
-    lastCandidate = candidate;
-    let resolved: ResolvedProvider;
+    deps.inflight.inc(candidate.route.id);
     try {
-      resolved = resolveProvider(candidate.provider, deps.box);
-    } catch (error) {
-      lastError = { status: 502, message: errorMessage(error) };
-      deps.health.recordFailure(candidate.route.id, lastError.message);
-      continue;
-    }
+      attempts += 1;
+      lastCandidate = candidate;
+      let resolved: ResolvedProvider;
+      try {
+        resolved = resolveProvider(candidate.provider, deps.box);
+      } catch (error) {
+        lastError = { status: 502, message: errorMessage(error) };
+        deps.health.recordFailure(candidate.route.id, lastError.message);
+        continue;
+      }
 
-    const timeoutMs = candidate.provider.timeout_ms || deps.config.upstreamTimeoutMs;
-    const timer = makeTimedFetch(timeoutMs);
-    const baseUrl = resolved.row.base_url
-      .trim()
-      .replace(/\/+$/, '')
-      .replace(/\/(chat\/completions|embeddings|images\/generations)$/i, '');
-    const url = `${baseUrl}/images/generations`;
-    const payload = { ...ctx.body, model: candidate.route.upstream_model };
-    const wantsStream = ctx.body.stream === true;
+      const timeoutMs = candidate.provider.timeout_ms || deps.config.upstreamTimeoutMs;
+      const timer = makeTimedFetch(timeoutMs);
+      const baseUrl = resolved.row.base_url
+        .trim()
+        .replace(/\/+$/, '')
+        .replace(/\/(chat\/completions|embeddings|images\/generations)$/i, '');
+      const url = `${baseUrl}/images/generations`;
+      const payload = { ...ctx.body, model: candidate.route.upstream_model };
+      const wantsStream = ctx.body.stream === true;
 
-    try {
-      const res = await timer.fetch(url, buildOpenAIHeaders(resolved, wantsStream ? 'text/event-stream' : 'application/json'), payload);
-      timer.arm();
+      try {
+        const res = await timer.fetch(url, buildOpenAIHeaders(resolved, wantsStream ? 'text/event-stream' : 'application/json'), payload);
+        timer.arm();
 
-      if (!res.ok) {
-        const text = await readBodyText(res, MAX_ERROR_BODY).catch(() => '');
-        timer.clear();
-        const info = normalizeUpstreamError('openai', res.status, text);
-        const msg = `HTTP ${res.status}：${info.message}`;
-        deps.health.recordFailure(candidate.route.id, msg);
-        const consecutive = deps.health.snapshot(candidate.route.id).failures;
-        if (deps.recovery.recordUpstreamFailure(candidate.provider.id, res.status, msg, consecutive)) {
-          degradedProviders.add(candidate.provider.id);
+        if (!res.ok) {
+          const text = await readBodyText(res, MAX_ERROR_BODY).catch(() => '');
+          timer.clear();
+          const info = normalizeUpstreamError('openai', res.status, text);
+          const msg = `HTTP ${res.status}：${info.message}`;
+          deps.health.recordFailure(candidate.route.id, msg);
+          const consecutive = deps.health.snapshot(candidate.route.id).failures;
+          if (deps.recovery.recordUpstreamFailure(candidate.provider.id, res.status, msg, consecutive)) {
+            degradedProviders.add(candidate.provider.id);
+          }
+          lastError = { status: res.status, message: info.message };
+          if (!isFailoverStatus(res.status)) {
+            writeLog(deps, {
+              providerId: candidate.provider.id,
+              providerName: candidate.provider.name,
+              routeId: candidate.route.id,
+              upstreamModel: candidate.route.upstream_model,
+              statusCode: res.status,
+              success: false,
+              latencyMs: Date.now() - startedAt,
+              upstreamLatencyMs: Date.now() - startedAt,
+              firstTokenMs: null,
+              usage: null,
+              streamed: wantsStream,
+              attempts,
+              error: msg,
+              endpoint: 'images.generations',
+              modelName: ctx.model.name,
+              streamRequested: ctx.stream,
+              apiKey: ctx.apiKey ? { id: ctx.apiKey.id, name: ctx.apiKey.name } : null,
+              requestId: ctx.req.requestId,
+            });
+            sendOpenAIError(ctx.res, res.status, info.message, info.type, info.code, info.param ?? null);
+            return;
+          }
+          continue;
         }
-        lastError = { status: res.status, message: info.message };
-        if (!isFailoverStatus(res.status)) {
+
+        if (isEventStreamResponse(res, wantsStream) && res.body) {
+          ctx.res.status(200);
+          ctx.res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+          ctx.res.setHeader('Cache-Control', 'no-cache, no-transform');
+          ctx.res.setHeader('Connection', 'keep-alive');
+          ctx.res.flushHeaders();
+          const tracker = createImagesUsageTracker();
+          const reader = res.body.getReader();
+          let firstTokenMs: number | null = null;
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              timer.arm();
+              if (!value) continue;
+              if (firstTokenMs === null) firstTokenMs = Date.now() - startedAt;
+              tracker.push(value);
+              const ok = await writeChunk(ctx.res, value);
+              if (!ok) break;
+            }
+          } finally {
+            try { reader.releaseLock(); } catch { /* ignore */ }
+            timer.clear();
+            if (!ctx.res.writableEnded && !ctx.res.destroyed) ctx.res.end();
+          }
+          deps.health.recordSuccess(candidate.route.id);
           writeLog(deps, {
             providerId: candidate.provider.id,
             providerName: candidate.provider.name,
             routeId: candidate.route.id,
             upstreamModel: candidate.route.upstream_model,
-            statusCode: res.status,
-            success: false,
+            statusCode: 200,
+            success: true,
             latencyMs: Date.now() - startedAt,
             upstreamLatencyMs: Date.now() - startedAt,
-            firstTokenMs: null,
-            usage: null,
-            streamed: wantsStream,
+            firstTokenMs,
+            usage: tracker.usage(),
+            streamed: true,
             attempts,
-            error: msg,
+            error: null,
             endpoint: 'images.generations',
             modelName: ctx.model.name,
-            streamRequested: ctx.stream,
+            streamRequested: true,
             apiKey: ctx.apiKey ? { id: ctx.apiKey.id, name: ctx.apiKey.name } : null,
             requestId: ctx.req.requestId,
           });
-          sendOpenAIError(ctx.res, res.status, info.message, info.type, info.code, info.param ?? null);
           return;
         }
-        continue;
-      }
 
-      if (isEventStreamResponse(res, wantsStream) && res.body) {
-        ctx.res.status(200);
-        ctx.res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-        ctx.res.setHeader('Cache-Control', 'no-cache, no-transform');
-        ctx.res.setHeader('Connection', 'keep-alive');
-        ctx.res.flushHeaders();
-        const tracker = createImagesUsageTracker();
-        const reader = res.body.getReader();
-        let firstTokenMs: number | null = null;
+        const text = await readBodyText(res, MAX_JSON_BODY);
+        timer.clear();
+        let json: unknown;
         try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            timer.arm();
-            if (!value) continue;
-            if (firstTokenMs === null) firstTokenMs = Date.now() - startedAt;
-            tracker.push(value);
-            const ok = await writeChunk(ctx.res, value);
-            if (!ok) break;
-          }
-        } finally {
-          try { reader.releaseLock(); } catch { /* ignore */ }
-          timer.clear();
-          if (!ctx.res.writableEnded && !ctx.res.destroyed) ctx.res.end();
+          json = JSON.parse(text);
+        } catch {
+          lastError = { status: 502, message: '上游图像接口返回了无法解析的非 JSON 响应' };
+          deps.health.recordFailure(candidate.route.id, lastError.message);
+          continue;
         }
+        if (!ctx.res.destroyed && !ctx.res.headersSent) ctx.res.status(200).json(json);
         deps.health.recordSuccess(candidate.route.id);
         writeLog(deps, {
           providerId: candidate.provider.id,
@@ -713,67 +754,34 @@ export async function dispatchImagesGenerations(
           success: true,
           latencyMs: Date.now() - startedAt,
           upstreamLatencyMs: Date.now() - startedAt,
-          firstTokenMs,
-          usage: tracker.usage(),
-          streamed: true,
+          firstTokenMs: null,
+          usage: imageUsageFromJson(json),
+          streamed: false,
           attempts,
           error: null,
           endpoint: 'images.generations',
           modelName: ctx.model.name,
-          streamRequested: true,
+          streamRequested: ctx.stream,
           apiKey: ctx.apiKey ? { id: ctx.apiKey.id, name: ctx.apiKey.name } : null,
           requestId: ctx.req.requestId,
         });
         return;
+      } catch (error) {
+        timer.clear();
+        if (ctx.res.destroyed) return;
+        const timedOut = timer.timedOut();
+        const msg = timedOut ? `上游图像请求超时（${timeoutMs}ms）` : `网络请求失败：${cleanError(errorMessage(error), 300)}`;
+        deps.health.recordFailure(candidate.route.id, msg);
+        const consecutive = deps.health.snapshot(candidate.route.id).failures;
+        if (deps.recovery.recordUpstreamFailure(candidate.provider.id, null, msg, consecutive)) {
+          degradedProviders.add(candidate.provider.id);
+        }
+        lastError = { status: timedOut ? 504 : 502, message: msg };
       }
-
-      const text = await readBodyText(res, MAX_JSON_BODY);
-      timer.clear();
-      let json: unknown;
-      try {
-        json = JSON.parse(text);
-      } catch {
-        lastError = { status: 502, message: '上游图像接口返回了无法解析的非 JSON 响应' };
-        deps.health.recordFailure(candidate.route.id, lastError.message);
-        continue;
-      }
-      if (!ctx.res.destroyed && !ctx.res.headersSent) ctx.res.status(200).json(json);
-      deps.health.recordSuccess(candidate.route.id);
-      writeLog(deps, {
-        providerId: candidate.provider.id,
-        providerName: candidate.provider.name,
-        routeId: candidate.route.id,
-        upstreamModel: candidate.route.upstream_model,
-        statusCode: 200,
-        success: true,
-        latencyMs: Date.now() - startedAt,
-        upstreamLatencyMs: Date.now() - startedAt,
-        firstTokenMs: null,
-        usage: imageUsageFromJson(json),
-        streamed: false,
-        attempts,
-        error: null,
-        endpoint: 'images.generations',
-        modelName: ctx.model.name,
-        streamRequested: ctx.stream,
-        apiKey: ctx.apiKey ? { id: ctx.apiKey.id, name: ctx.apiKey.name } : null,
-        requestId: ctx.req.requestId,
-      });
-      return;
-    } catch (error) {
-      timer.clear();
-      if (ctx.res.destroyed) return;
-      const timedOut = timer.timedOut();
-      const msg = timedOut ? `上游图像请求超时（${timeoutMs}ms）` : `网络请求失败：${cleanError(errorMessage(error), 300)}`;
-      deps.health.recordFailure(candidate.route.id, msg);
-      const consecutive = deps.health.snapshot(candidate.route.id).failures;
-      if (deps.recovery.recordUpstreamFailure(candidate.provider.id, null, msg, consecutive)) {
-        degradedProviders.add(candidate.provider.id);
-      }
-      lastError = { status: timedOut ? 504 : 502, message: msg };
+    } finally {
+      deps.inflight.dec(candidate.route.id);
     }
   }
-
   if (ctx.res.destroyed) {
     writeLog(deps, {
       providerId: lastCandidate?.provider.id ?? null,

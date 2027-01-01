@@ -1,5 +1,6 @@
 export type ProviderType = 'openai' | 'anthropic';
 export type RoutingStrategy = 'priority' | 'weighted' | 'round_robin';
+export type BalanceMode = 'least_inflight' | 'weighted' | 'round_robin';
 export type StatsRange = '24h' | '7d' | '30d';
 
 export interface UpdateJob {
@@ -136,6 +137,7 @@ export interface Route {
   priority: number;
   weight: number;
   enabled: boolean;
+  inflight: number;
   health: RouteHealth;
   createdAt: string;
   updatedAt: string;
@@ -147,6 +149,7 @@ export interface Model {
   displayName: string | null;
   description: string | null;
   strategy: RoutingStrategy;
+  balanceMode: BalanceMode | null;
   enabled: boolean;
   routes: Route[];
   createdAt: string;
@@ -285,10 +288,12 @@ export interface ModelInput {
   displayName?: string;
   description?: string;
   strategy?: RoutingStrategy;
+  balanceMode?: BalanceMode | null;
   enabled?: boolean;
 }
 
 export interface RouteInput {
+  modelId?: string;
   providerId?: string;
   upstreamModel?: string;
   priority?: number;
@@ -302,4 +307,16 @@ export interface KeyInput {
   rpmLimit?: number | null;
   expiresInDays?: number | null;
   enabled?: boolean;
+}
+
+export interface RouteBatchResult {
+  added: number;
+  skipped: number;
+  model: Model;
+}
+
+export interface MergeModelsResult {
+  target: Model;
+  removedModels: number;
+  movedRoutes: number;
 }

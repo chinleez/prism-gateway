@@ -6,6 +6,7 @@ import type { AppConfig } from './config.js';
 
 export type ProviderType = 'openai' | 'anthropic';
 export type RoutingStrategy = 'priority' | 'weighted' | 'round_robin';
+export type BalanceMode = 'least_inflight' | 'weighted' | 'round_robin';
 export type EndpointKind = 'chat.completions' | 'embeddings' | 'messages' | 'responses' | 'images.generations';
 
 export type DegradeKind = 'auth' | 'rate_limit' | 'upstream' | 'manual';
@@ -41,6 +42,7 @@ export interface ModelRow {
   display_name: string | null;
   description: string | null;
   routing_strategy: RoutingStrategy;
+  balance_mode: BalanceMode | null;
   enabled: number;
   created_at: number;
   updated_at: number;
@@ -146,6 +148,7 @@ CREATE TABLE IF NOT EXISTS models (
   description TEXT,
   routing_strategy TEXT NOT NULL DEFAULT 'priority'
     CHECK (routing_strategy IN ('priority', 'weighted', 'round_robin')),
+  balance_mode TEXT,
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
@@ -233,6 +236,8 @@ export class Store {
         }
       }
     };
+
+    ensureColumns('models', [['balance_mode', 'TEXT']]);
 
     ensureColumns('providers', [
       ['api_key', 'TEXT'],

@@ -1,4 +1,26 @@
-import type { ProviderRow, RouteRow, RoutingStrategy } from '../db.js';
+import type { BalanceMode, ProviderRow, RouteRow, RoutingStrategy } from '../db.js';
+
+export type EffectiveStrategy = RoutingStrategy | BalanceMode;
+
+export function effectiveStrategy(model: { routing_strategy: RoutingStrategy; balance_mode?: BalanceMode | null }): EffectiveStrategy {
+  return model.balance_mode ?? model.routing_strategy;
+}
+
+/** Tracks in-flight upstream attempts per route in memory (used by least_inflight load balancing and UI). */
+export class InflightTracker {
+  private readonly counts = new Map<string, number>();
+  inc(routeId: string): void {
+    this.counts.set(routeId, (this.counts.get(routeId) ?? 0) + 1);
+  }
+  dec(routeId: string): void {
+    const next = (this.counts.get(routeId) ?? 0) - 1;
+    if (next <= 0) this.counts.delete(routeId);
+    else this.counts.set(routeId, next);
+  }
+  count(routeId: string): number {
+    return this.counts.get(routeId) ?? 0;
+  }
+}
 import type { HealthRegistry } from './health.js';
 
 export interface RouteCandidate {
@@ -44,9 +66,10 @@ export function weightedPermutation<T>(
  */
 export function orderCandidates(
   candidates: RouteCandidate[],
-  strategy: RoutingStrategy,
+  strategy: EffectiveStrategy,
   roundRobinStart = 0,
   rng: Rng = Math.random,
+  inflightOf?: (routeId: string) => number,
 ): RouteCandidate[] {
   if (candidates.length === 0) return [];
 
@@ -96,6 +119,17 @@ export function orderCandidates(
     }
     return ordered;
   };
+
+  if (strategy === 'least_inflight') {
+    // Pool load balancing: ignore priority tiers; pick least loaded (in-flight / weight) healthy routes first.
+    const load = inflightOf ?? (() => 0);
+    const scored = ready.map((candidate) => ({
+      candidate,
+      score: (load(candidate.route.id) + 0.5) / Math.max(1, candidate.route.weight) + rng() * 0.001,
+    }));
+    scored.sort((a, b) => a.score - b.score);
+    return [...scored.map((s) => s.candidate), ...cooling];
+  }
 
   // Healthy routes first; cooling routes are kept as a last resort in case every healthy route fails too.
   return [...orderReady(ready), ...cooling];

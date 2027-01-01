@@ -1,4 +1,16 @@
-import type { ProviderType, RoutingStrategy } from './types';
+import type { BalanceMode, ProviderType, RoutingStrategy } from './types';
+
+export const BALANCE_MODE_LABEL: Record<BalanceMode, string> = {
+  least_inflight: '自适应均衡（最少在途）',
+  weighted: '按权重均衡',
+  round_robin: '轮询均衡',
+};
+
+export const BALANCE_MODE_HINT: Record<BalanceMode, string> = {
+  least_inflight: '把请求优先分给当前在途任务少、符合权重的线路：繁忙/慢的上游自动少分，空闲的自动多分。',
+  weighted: '所有可用线路视为同一资源池，按权重比例分摊请求（不按优先级分层）。',
+  round_robin: '所有可用线路视为同一资源池，依次轮流分担请求。',
+};
 
 const pad = (value: number): string => String(value).padStart(2, '0');
 

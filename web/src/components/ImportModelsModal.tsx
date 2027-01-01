@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Layers, RefreshCw, Search } from 'lucide-react';
 import { adminApi, getErrorMessage } from '../api';
 import { STRATEGY_LABEL } from '../format';
-import type { ImportModelsResult, Model, Provider, RoutingStrategy } from '../types';
+import type { BalanceMode, ImportModelsResult, Model, Provider, RoutingStrategy } from '../types';
 import { useToast } from './Toast';
 import { Field, Modal, Segmented, Spinner, cn } from './ui';
 
@@ -40,6 +40,8 @@ export default function ImportModelsModal({ provider, onClose, onDone, onGoToMod
   const [priority, setPriority] = useState('1');
   const [weight, setWeight] = useState('1');
   const [namePrefix, setNamePrefix] = useState('');
+  const [targetModelName, setTargetModelName] = useState('');
+  const [balanceMode, setBalanceMode] = useState('');
   const [importing, setImporting] = useState(false);
   const [summary, setSummary] = useState<ImportModelsResult | null>(null);
   const [manualId, setManualId] = useState('');
@@ -115,6 +117,8 @@ export default function ImportModelsModal({ provider, onClose, onDone, onGoToMod
     setPriority('1');
     setWeight('1');
     setNamePrefix('');
+    setTargetModelName('');
+    setBalanceMode('');
     setSummary(null);
     setManualId('');
     void load(provider);
@@ -208,6 +212,8 @@ export default function ImportModelsModal({ provider, onClose, onDone, onGoToMod
         priority: pNum,
         weight: wNum,
         namePrefix: namePrefix.trim(),
+        targetModelName: targetModelName.trim() || undefined,
+        balanceMode: (balanceMode || undefined) as BalanceMode | undefined,
       });
       setSummary(res);
       if (res.counts.failed === 0) {
@@ -471,7 +477,27 @@ export default function ImportModelsModal({ provider, onClose, onDone, onGoToMod
             </Field>
           </div>
           <div className="sm:col-span-2">
-            <Field label="对外名称前缀（可选）" hint="默认与上游同名，填如 rp/ 可加来源前缀。">
+            <Field label="收拢为统一对外模型名（可选）" hint="填入后把本次勾选的多个上游模型全部挂到这一个对外模型名下（1对多）。">
+              <input
+                className="input input-mono"
+                value={targetModelName}
+                onChange={(e) => setTargetModelName(e.target.value)}
+                placeholder="留空则按上游名各建模型"
+              />
+            </Field>
+          </div>
+          <div className="sm:col-span-2">
+            <Field label="负载均衡模式（可选）" hint="选定后目标模型开启多线路负载均衡。">
+              <select className="select" value={balanceMode} onChange={(e) => setBalanceMode(e.target.value)}>
+                <option value="">默认（优先级主备）</option>
+                <option value="least_inflight">自适应均衡（最少在途）</option>
+                <option value="weighted">按权重均衡</option>
+                <option value="round_robin">轮询均衡</option>
+              </select>
+            </Field>
+          </div>
+          <div className="sm:col-span-2">
+            <Field label="对外名称前缀（可选，未填统一名时生效）" hint="默认与上游同名，填如 rp/ 可加来源前缀。">
               <input
                 className="input input-mono"
                 value={namePrefix}
