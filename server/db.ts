@@ -6,7 +6,7 @@ import type { AppConfig } from './config.js';
 
 export type ProviderType = 'openai' | 'anthropic';
 export type RoutingStrategy = 'priority' | 'weighted' | 'round_robin';
-export type EndpointKind = 'chat.completions' | 'embeddings' | 'messages';
+export type EndpointKind = 'chat.completions' | 'embeddings' | 'messages' | 'responses' | 'images.generations';
 
 export type DegradeKind = 'auth' | 'rate_limit' | 'upstream' | 'manual';
 

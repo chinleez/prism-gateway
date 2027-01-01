@@ -54,7 +54,7 @@ export function openAIBase(baseUrl: string): string {
   return baseUrl
     .trim()
     .replace(/\/+$/, '')
-    .replace(/\/(chat\/completions|embeddings)$/i, '');
+    .replace(/\/(chat\/completions|embeddings|responses)$/i, '');
 }
 
 function anthropicRoot(baseUrl: string): string {

@@ -85,7 +85,7 @@ function describeFetchError(error: unknown): string {
   return code ? `${code}: ${detail}` : detail;
 }
 
-function cleanError(message: string, max = 500): string {
+export function cleanError(message: string, max = 500): string {
   return truncate(redactSecrets(message), max);
 }
 
@@ -105,7 +105,7 @@ function sendProxyError(
   sendOpenAIError(ctx.res, status, message, type, code, param);
 }
 
-async function readBodyText(response: Response, maxBytes: number): Promise<string> {
+export async function readBodyText(response: Response, maxBytes: number): Promise<string> {
   if (!response.body) return '';
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -133,7 +133,7 @@ async function readBodyText(response: Response, maxBytes: number): Promise<strin
 }
 
 /** Writes to the client response and resolves false if the client goes away while waiting for drain. */
-function writeChunk(res: ExpressResponse, data: string | Uint8Array): Promise<boolean> {
+export function writeChunk(res: ExpressResponse, data: string | Uint8Array): Promise<boolean> {
   if (res.destroyed || res.writableEnded) return Promise.resolve(false);
   if (res.write(data)) return Promise.resolve(true);
   return new Promise((resolve) => {
@@ -457,7 +457,7 @@ async function runAttempt(
   }
 }
 
-interface LogInput {
+export interface LogInput {
   providerId: string | null;
   providerName: string | null;
   routeId: string | null;
@@ -478,7 +478,7 @@ interface LogInput {
   requestId: string;
 }
 
-function writeLog(deps: GatewayDeps, input: LogInput): void {
+export function writeLog(deps: GatewayDeps, input: LogInput): void {
   try {
     deps.store.insertLog({
       request_id: input.requestId,

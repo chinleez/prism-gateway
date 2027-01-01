@@ -5,7 +5,7 @@
 一个本地自用的轻量 AI 网关：把分散在各家厂商的 AI 模型订阅聚合到同一个 **OpenAI 兼容接口** 后面，支持同一个对外模型名绑定多条上游线路并自动故障转移，附带一个中文管理台。
 
 - **单进程、单端口、SQLite**：不需要 Redis / Postgres / Docker 就能运行。支持一键 `install.sh` 脚本自动安装、启动并配置开机自启（默认开放内网访问）。
-- **双协议入口（OpenAI + Anthropic 原生）**：既支持 OpenAI 兼容接口（`/v1/models`、`/v1/chat/completions`、`/v1/embeddings`），也支持原生 Anthropic Messages 接口（`POST /v1/messages` 流式/非流式、`POST /v1/messages/count_tokens`），Claude Code 等 Anthropic 客户端可以直接接入，并透明调度到 OpenAI 或 Anthropic 上游。
+- **全协议入口**：支持 OpenAI 兼容（`/v1/models`、`/v1/chat/completions`、`/v1/embeddings`）、原生 Anthropic Messages（`/v1/messages`、`/v1/messages/count_tokens`）、OpenAI Responses API（`/v1/responses` 及 `/v1/responses/compact`，供 Codex / `client.responses.create` 使用）以及 `/v1/images/generations` 图像生成，Claude Code、Codex、OpenAI SDK、Anthropic SDK 都能直接接入，并透明路由到 OpenAI 或 Anthropic 上游。
 - **两种上游类型**：OpenAI 兼容（OpenAI、DeepSeek、OpenRouter、硅基流动、Ollama 等）与 Anthropic 原生（Claude Messages API 自动转换）。
 - **多线路故障转移**：同一个模型可配置多家供应商的线路，按优先级 / 权重 / 轮询调度，上游出错时自动切换下一条，并带线路级熔断。
 - **账号自动降级 + 循环探活恢复**：遇到限流（429）或账号异常（401/403、5xx、超时）自动隔离整个账号并停止调度，后台循环探活直到确认恢复才自动提回；一直没恢复就一直不调度。
@@ -257,6 +257,50 @@ claude
 
 ---
 
+### OpenAI Responses API 与图像生成
+
+- **`POST /v1/responses`** 与 **`POST /v1/responses/compact`**（compact 仅支持 OpenAI 兼容线路）：
+  - 命中 **OpenAI 兼容上游**：原生透传上游 `/responses` 接口（SSE 以 `response.completed` 结束，不补 `[DONE]`；自动从 `response.usage` 统计输入/输出 token）。若某个 OpenAI 兼容上游**不支持 `/responses`**（返回 404，例如很多只做 Chat 的上游），网关会**自动在同一家供应商上回退为 Chat 桥接**：把 Responses 请求转成 Chat Completions 发给上游，再把响应转换回标准 `response` 对象和 `response.*` SSE 事件流（结束发 `response.completed`，中途失败发 `response.failed`，与 Codex 重试机制兼容）。
+  - 命中 **Anthropic 原生上游**：自动把 Responses 请求（`instructions`、`input` 消息数组、`function_call` / `function_call_output`、Responses 的 `tools` 结构、`max_output_tokens`、`reasoning.effort` 等）转换为上游对话请求，再把结果转换回 Responses `response` 对象与流式事件——**Codex 可以直接通过 Anthropic 账号运行 Claude 模型**（工具调用的 `arguments` 增量拼接也会正确转换）。
+  - 支持自定义工具 `custom_tool_call` ↔ 函数字符串参数映射，Responses `function_call` 的 `call_id` 对齐 OpenAI `tool_call_id`。
+- **`POST /v1/images/generations`**：使用模型的 **OpenAI 兼容类型**线路，原样透传 `prompt`、`size`、`n`、`quality`、`response_format`、`stream` 等字段并返回 `b64_json` 或上游原生响应（流式图像生成同样透传）。仅有 Anthropic 线路的模型调用它返回 `400 unsupported_endpoint`。
+
+**Codex 接入 Prism 示例**（在 `~/.codex/config.toml` 中配置）：
+
+```toml
+model = "你的对外模型名"
+model_provider = "prism"
+
+[model_providers.prism]
+name = "Prism Gateway"
+base_url = "http://127.0.0.1:8787/v1"
+env_key = "PRISM_API_KEY"
+wire_api = "responses"
+```
+
+然后 `export PRISM_API_KEY="sk-prism-你的密钥"` 后运行 `codex` 即可。
+
+---
+
+## 接入 RouterPlus 作为上游供应商
+
+如果你购买了 RouterPlus（<https://app.routerplus.com>）的额度，可以直接在 Prism 里把它当作一家供应商聚合进来：
+
+1. 「供应商」→「添加供应商」：
+   - **名称**：`RouterPlus`
+   - **接口类型**：`OpenAI 兼容`
+   - **Base URL**：`https://api.routerplus.com/v1`
+   - **API Key**：你的 RouterPlus 密钥（`tm_vk_...`）
+   - **超时时间**：建议设为 `180000`～`300000`（毫秒，慢思考模型首字较慢；RouterPlus 流式会发 `: processing` 保活帧，网关的流式超时按相邻数据块间隔计算）
+2. 「模型与线路」添加模型（对外名自定，例如 `claude-sonnet-4-5` 或 `claude-haiku-4-5`）→ 添加线路选择 `RouterPlus` 供应商（上游模型名可点「拉取模型」从它的 `/v1/models` 选择，例如 `claude-haiku-4-5`、`gpt-4o-mini`）。
+3. **兼容细节（已验证）**：
+   - 鉴权支持 `Authorization: Bearer tm_vk_...`，也支持 `x-api-key`（走 Prism 对外接口时两种都行）。
+   - RouterPlus 流式**默认总是发送带 usage 的尾块**（`choices: []`），还会发送 `reasoning_content` 思考增量、`: processing` 保活注释，以及 `usage.cost`、`prompt_tokens_details.cached_tokens` 等扩展字段——Prism 按字节原样透传给客户端，同时旁路解析 usage 统计 Token 与各家 TPS，客户端传不传 `stream_options.include_usage` 都不影响。
+   - 非流式响应中的 `reasoning_content`、`cost`、缓存拆分字段原样保留。
+   - 上游返回的 `model` 字段：Chat 透传保留上游原值，Responses 原生透传保留上游原值；跨协议转换（如 Anthropic `/v1/messages` 走 OpenAI 上游、Responses 桥接）时响应里的 `model` 统一为你请求时填的对外模型名。
+
+---
+
 ## 路由策略与故障转移
 
 每个模型选择一种策略：
@@ -377,7 +421,7 @@ prism-gateway/
 │   ├── crypto.ts           # AES-256-GCM 加解密与哈希工具
 │   ├── db.ts               # SQLite 建表与访问封装
 │   ├── http.ts             # 请求体校验与统一错误格式
-│   └── gateway/            # /v1 网关：鉴权、限流、路由、熔断、适配器、SSE、故障转移
+│   └── gateway/            # /v1 网关：鉴权、限流、路由、熔断、协议双向转换、Responses/Images、故障转移
 ├── web/                    # 管理台前端（React 19 + Vite 8 + Tailwind CSS v4）
 │   └── src/
 │       ├── pages/          # 登录、概览、模型与线路、供应商、API 密钥、请求日志
@@ -408,6 +452,8 @@ prism-gateway/
 | `GET /v1/models` | 列出所有已启用模型。 |
 | `GET /v1/models/:model` | 获取单个已启用模型信息。 |
 | `POST /v1/chat/completions` | 对话补全，支持 `stream`、`tools`、`stream_options.include_usage` 等。 |
+| `POST /v1/responses`、`POST /v1/responses/compact` | OpenAI Responses API（Codex 使用）：OpenAI 原生透传（不支持 `/responses` 的上游自动回退 Chat 桥接），Anthropic 线路走 Chat 桥接转换。 |
+| `POST /v1/images/generations` | 图像生成（`b64_json` / 流式图像 SSE），使用 OpenAI 兼容类型线路。 |
 | `POST /v1/messages` | **Anthropic 原生 Messages 接口**（流式/非流式、工具调用、thinking 块、跨 OpenAI/Anthropic 上游双向协议转换）。 |
 | `POST /v1/messages/count_tokens` | **Anthropic token 估算接口**（返回 `{ input_tokens }`）。 |
 | `POST /v1/embeddings` | 文本向量，只使用 OpenAI 兼容类型的线路。 |

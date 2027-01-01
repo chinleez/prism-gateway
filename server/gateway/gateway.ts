@@ -3,6 +3,7 @@ import { sha256Hex } from '../crypto.js';
 import type { ApiKeyRow, ModelRow, Store } from '../db.js';
 import { errorMessage, sendOpenAIError } from '../http.js';
 import { dispatchRequest, logUnroutedFailure, type GatewayDeps } from './proxy.js';
+import { dispatchImagesGenerations, dispatchResponses } from './extra-endpoints.js';
 import { anthropicErrorTypeFromStatus, sendAnthropicError } from './openai-to-anthropic.js';
 import { loadCandidates, orderCandidates } from './router.js';
 
@@ -398,6 +399,106 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
     await dispatchRequest(deps, { req, res, endpoint: 'embeddings', model, stream: false, body: payload, apiKey }, ordered);
   });
 
+  // OpenAI Responses API (Codex / client.responses.create) — native passthrough on OpenAI routes, chat bridge on others.
+  const handleResponses = async (req: Request, res: Response, compact: boolean) => {
+    const apiKey = req.apiKey!;
+    const body = req.body as unknown;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      sendGatewayError(res, 400, '请求体必须是一个 JSON 对象。', 'invalid_request_error', 'invalid_request', null);
+      return;
+    }
+    const payload = body as Record<string, unknown>;
+    if (typeof payload.model !== 'string' || payload.model.trim().length === 0) {
+      sendGatewayError(res, 400, '缺少必填参数 model。', 'invalid_request_error', 'invalid_request', 'model');
+      return;
+    }
+    if (payload.input === undefined || payload.input === null) {
+      sendGatewayError(res, 400, '缺少必填参数 input。', 'invalid_request_error', 'invalid_request', 'input');
+      return;
+    }
+    if (payload.stream !== undefined && typeof payload.stream !== 'boolean') {
+      sendGatewayError(res, 400, '参数 stream 必须是布尔值。', 'invalid_request_error', 'invalid_request', 'stream');
+      return;
+    }
+    const found = requireModel(res, apiKey, payload.model);
+    if (!('model' in found)) return;
+    const { model } = found;
+    const stream = payload.stream === true && !compact;
+
+    const allCandidates = loadCandidates(deps.store, deps.health, model.id);
+    const candidates = compact ? allCandidates.filter((c) => c.provider.type === 'openai') : allCandidates;
+    if (compact && allCandidates.length > 0 && candidates.length === 0) {
+      sendGatewayError(res, 400, 'Responses compact 目前只支持 OpenAI 兼容类型的线路。', 'invalid_request_error', 'unsupported_endpoint', null);
+      return;
+    }
+    if (candidates.length === 0) {
+      const degradedCount = countDegradedLines(deps.store, model.id);
+      const message =
+        degradedCount > 0 ? degradedNoRouteMessage(model.name, degradedCount) : `模型 ${model.name} 暂无可用线路。`;
+      sendGatewayError(res, 503, message, 'api_error', 'no_available_route', null);
+      logUnroutedFailure(deps, req, 'responses', model.name, stream, 503, message);
+      return;
+    }
+
+    const start = model.routing_strategy === 'round_robin' ? deps.roundRobin.next(model.id) : 0;
+    const ordered = orderCandidates(candidates, model.routing_strategy, start);
+    await dispatchResponses(
+      deps,
+      { req, res, endpoint: 'responses', model, stream, body: payload, apiKey },
+      ordered,
+      { compact },
+    );
+  };
+
+  router.post('/responses', (req, res, next) => {
+    handleResponses(req, res, false).catch(next);
+  });
+  router.post('/responses/compact', (req, res, next) => {
+    handleResponses(req, res, true).catch(next);
+  });
+
+  router.post('/images/generations', async (req, res) => {
+    const apiKey = req.apiKey!;
+    const body = req.body as unknown;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      sendGatewayError(res, 400, '请求体必须是一个 JSON 对象。', 'invalid_request_error', 'invalid_request', null);
+      return;
+    }
+    const payload = body as Record<string, unknown>;
+    if (typeof payload.model !== 'string' || payload.model.trim().length === 0) {
+      sendGatewayError(res, 400, '缺少必填参数 model。', 'invalid_request_error', 'invalid_request', 'model');
+      return;
+    }
+    if (typeof payload.prompt !== 'string' || payload.prompt.trim().length === 0) {
+      sendGatewayError(res, 400, '缺少必填参数 prompt。', 'invalid_request_error', 'invalid_request', 'prompt');
+      return;
+    }
+    const found = requireModel(res, apiKey, payload.model);
+    if (!('model' in found)) return;
+    const { model } = found;
+
+    const allCandidates = loadCandidates(deps.store, deps.health, model.id);
+    const eligible = allCandidates.filter((candidate) => candidate.provider.type === 'openai');
+    if (eligible.length === 0) {
+      const message =
+        allCandidates.length > 0
+          ? `模型 ${model.name} 的已配置线路不支持 Images 接口（图像生成请使用 OpenAI 兼容类型线路）。`
+          : `模型 ${model.name} 暂无可用线路。`;
+      sendGatewayError(res, allCandidates.length > 0 ? 400 : 503, message, 'invalid_request_error', allCandidates.length > 0 ? 'unsupported_endpoint' : 'no_available_route');
+      logUnroutedFailure(deps, req, 'images.generations', model.name, false, allCandidates.length > 0 ? 400 : 503, message);
+      return;
+    }
+
+    const start = model.routing_strategy === 'round_robin' ? deps.roundRobin.next(model.id) : 0;
+    const ordered = orderCandidates(eligible, model.routing_strategy, start);
+    const stream = payload.stream === true;
+    await dispatchImagesGenerations(
+      deps,
+      { req, res, endpoint: 'images.generations', model, stream, body: payload, apiKey },
+      ordered,
+    );
+  });
+
   // Anthropic native Messages API (supports OpenAI and Anthropic upstreams transparently).
   router.post('/messages', async (req, res) => {
     const apiKey = req.apiKey!;
@@ -466,7 +567,7 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
     sendGatewayError(
       res,
       404,
-      `接口 ${req.method} ${req.baseUrl}${req.path} 不存在。当前支持 GET /v1/models、POST /v1/chat/completions、POST /v1/embeddings、POST /v1/messages。`,
+      `接口 ${req.method} ${req.baseUrl}${req.path} 不存在。当前支持 GET /v1/models、POST /v1/chat/completions、POST /v1/embeddings、POST /v1/messages、POST /v1/responses、POST /v1/images/generations。`,
       'invalid_request_error',
       'not_found',
     );

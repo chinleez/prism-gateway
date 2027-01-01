@@ -100,6 +100,8 @@ export const PROVIDER_TYPE_LABEL: Record<ProviderType, string> = {
 
 export function endpointLabel(endpoint: string): string {
   if (endpoint === 'messages') return 'Messages';
+  if (endpoint === 'responses') return 'Responses';
+  if (endpoint === 'images.generations') return 'Images';
   if (endpoint === 'embeddings') return 'Embeddings';
   if (endpoint === 'chat.completions') return 'Chat';
   return endpoint;
