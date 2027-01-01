@@ -29,7 +29,9 @@ HOST_SET=0
 PASSWORD_SET=0
 NO_AUTOSTART=0
 NO_START=0
+SOURCE_MODE=0
 MODE="install"   # install | update | uninstall
+TMP_PREBUILT=""
 
 say()  { printf '\033[1;36m▍\033[0m %s\n' "$*"; }
 ok()   { printf '\033[1;32m✓\033[0m %s\n' "$*"; }
@@ -49,6 +51,7 @@ Prism Gateway 一键安装 / 更新 / 开机自启动脚本
   --host <地址>         监听地址，默认 0.0.0.0（开放内网/局域网访问）
   --lan                 允许内网/局域网访问（默认即为开启，等价于 --host 0.0.0.0）
   --password <密码>     管理员密码（不传时沿用已有 .env，全新安装自动生成随机密码）
+  --source              使用 git 克隆源码并在本地编译（默认下载 GitHub 预构建包，下载即运行）
   --no-autostart        只启动服务，不注册开机/登录自启动
   --no-start            安装和构建后不立即启动服务
   --update              仅拉取最新代码、构建并重启已有部署
@@ -66,6 +69,7 @@ while [ $# -gt 0 ]; do
     --password)    PASSWORD="${2:?--password 需要密码}"; PASSWORD_SET=1; shift 2 ;;
     --no-autostart) NO_AUTOSTART=1; shift ;;
     --no-start)    NO_START=1; shift ;;
+    --source)      SOURCE_MODE=1; shift ;;
     --update)      MODE="update"; shift ;;
     --uninstall)   MODE="uninstall"; shift ;;
     -h|--help)     usage; exit 0 ;;
@@ -84,7 +88,7 @@ mkdir -p "$DIR"
 DIR="$(cd "$DIR" && pwd)"
 
 IS_MAC=0
-[ "$(uname -s)" = "Darwin" ] && IS_MAC=1
+if [ "$(uname -s)" = "Darwin" ]; then IS_MAC=1; fi
 UID_NUM="$(id -u)"
 PLIST_PATH="$HOME/Library/LaunchAgents/$LAUNCHD_LABEL.plist"
 SYSTEMD_USER_UNIT_PATH="$HOME/.config/systemd/user/$SYSTEMD_UNIT.service"
@@ -242,49 +246,95 @@ ensure_node() {
   node_ok || die "Node.js 自动安装后仍不满足 >= 22.13，请手动安装后重试。"
 }
 
-ensure_git
+if [ "$SOURCE_MODE" = "1" ]; then ensure_git; fi
 ensure_node
 NODE_BIN="$(command -v node)"
 NPM_BIN="$(command -v npm)"
 NODE_DIR="$(dirname "$NODE_BIN")"
 SERVICE_PATH="$NODE_DIR:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
+# Clone or prebuilt bundle
 # ---------------------------------------------------------------------------
-# Clone or update source
-# ---------------------------------------------------------------------------
-if [ "$MODE" = "update" ]; then
-  [ -d "$DIR/.git" ] || die "$DIR 不是 Git 克隆目录，无法执行 --update。"
-  say "从 GitHub 拉取最新代码到 $DIR…"
-  if [ -f "$DIR/.install-port" ]; then PORT="$(cat "$DIR/.install-port")"; fi
-  [ "$HOST_SET" = "0" ] && [ -f "$DIR/.env" ] && HOST="$(read_env_value HOST "$DIR/.env")"
-  [ -z "$HOST" ] && HOST="127.0.0.1"
-  cd "$DIR"
-  git fetch --no-tags origin "$REPO_BRANCH"
-  git merge --ff-only "origin/$REPO_BRANCH" 2>/dev/null || git merge --ff-only FETCH_HEAD
-else
-  if [ -d "$DIR/.git" ]; then
-    say "更新已有源码 $DIR…"
-    git -C "$DIR" fetch --no-tags origin "$REPO_BRANCH" || true
-    git -C "$DIR" merge --ff-only FETCH_HEAD >/dev/null 2>&1 || warn "快进合并跳过（本地分支领先或有修改，保持当前代码）。"
-  elif [ -f "$DIR/package.json" ] && [ ! -d "$DIR/.git" ]; then
-    die "目录 $DIR 已存在非 Git 项目文件，为避免覆盖请选择其它 --dir。"
+TMP_PREBUILT="$(mktemp -d)"
+trap 'rm -rf "${TMP_PREBUILT:-}"' EXIT
+PREBUILT_STAGE=""
+
+PREBUILT_BASE="${PRISM_PREBUILT_BASE_URL:-https://github.com/chinleez/prism-gateway/releases/latest/download}"
+
+if [ "$SOURCE_MODE" = "0" ]; then
+  say "尝试下载 GitHub Actions 预构建包（下载即运行，无需本地编译）…"
+  mkdir -p "$TMP_PREBUILT/extract"
+  if curl -fsSL --connect-timeout 15 -m 20 "$PREBUILT_BASE/manifest.json" -o "$TMP_PREBUILT/manifest.json" \
+     && curl -fsSL --connect-timeout 15 -m 240 "$PREBUILT_BASE/prism-prebuilt.tar.gz" -o "$TMP_PREBUILT/prism-prebuilt.tar.gz" \
+     && tar -xzf "$TMP_PREBUILT/prism-prebuilt.tar.gz" -C "$TMP_PREBUILT/extract" \
+     && [ -f "$TMP_PREBUILT/extract/dist/server/index.js" ] \
+     && [ -f "$TMP_PREBUILT/extract/dist/web/index.html" ]; then
+    if curl -fsSL --connect-timeout 10 -m 15 "$PREBUILT_BASE/prism-prebuilt.tar.gz.sha256" -o "$TMP_PREBUILT/sum.txt" 2>/dev/null; then
+      EXPECTED="$(awk '{print $1}' "$TMP_PREBUILT/sum.txt" | head -n 1)"
+      if command -v shasum >/dev/null 2>&1; then
+        ACTUAL="$(shasum -a 256 "$TMP_PREBUILT/prism-prebuilt.tar.gz" | awk '{print $1}')"
+      elif command -v sha256sum >/dev/null 2>&1; then
+        ACTUAL="$(sha256sum "$TMP_PREBUILT/prism-prebuilt.tar.gz" | awk '{print $1}')"
+      else
+        ACTUAL="$EXPECTED"
+      fi
+      if [ -n "$EXPECTED" ] && [ "$EXPECTED" != "$ACTUAL" ]; then
+        warn "预构建包 SHA-256 校验不一致，回退源码构建。"
+        PREBUILT_STAGE=""
+      fi
+    fi
+    if [ -d "$TMP_PREBUILT/extract/dist" ]; then
+      PREBUILT_STAGE="$TMP_PREBUILT/extract"
+      ok "已下载并解压预构建包（来自 GitHub Actions）。"
+    fi
   else
+    warn "预构建 Release 暂不可用（Actions 可能尚未首次构建完成），回退源码克隆与本地构建。"
+  fi
+fi
+
+if [ -f "$DIR/.env" ]; then
+  if [ "$HOST_SET" = "0" ]; then
+    HOST="$(read_env_value HOST "$DIR/.env")"
+  fi
+  if [ -z "$HOST" ]; then HOST="0.0.0.0"; fi
+  if [ "$PORT" = "8787" ]; then
+    local_env_port="$(read_env_value PORT "$DIR/.env")"
+    if [ -n "$local_env_port" ]; then PORT="$local_env_port"; fi
+  fi
+fi
+if [ -f "$DIR/.install-port" ] && [ "$PORT" = "8787" ]; then
+  SAVED_PORT="$(cat "$DIR/.install-port")"
+  if [ -n "$SAVED_PORT" ]; then PORT="$SAVED_PORT"; fi
+fi
+
+if [ -z "$PREBUILT_STAGE" ]; then
+  ensure_git
+  if [ -d "$DIR/.git" ]; then
+    say "更新/拉取源码到 $DIR…"
+    git -C "$DIR" fetch --no-tags origin "$REPO_BRANCH" || true
+    git -C "$DIR" merge --ff-only FETCH_HEAD >/dev/null 2>&1 || warn "快进合并跳过（本地分支领先或有未提交改动，保持当前源码）。"
+  elif [ -d "$DIR" ] && [ "$(ls -A "$DIR" 2>/dev/null | grep -v -E '^(data|\.env|\.install-port)$' | head -n 1)" = "" ]; then
     say "从 GitHub 克隆仓库到 $DIR…"
     git clone --branch "$REPO_BRANCH" --single-branch "$REPO_HTTPS" "$DIR"
+  else
+    # Non-git target directory (e.g. previous prebuilt install): never delete data/ or .env.
+    if [ -n "$(ls -A "$DIR" 2>/dev/null | grep -v -E '^(data|\.env|\.install-port|package\.json|package-lock\.json|manifest\.json|\.prism-prebuilt|dist|node_modules|scripts|README\.md)$' | head -n 1)" ] && [ "$MODE" != "update" ] && [ ! -f "$DIR/.prism-prebuilt" ]; then
+      die "目录 $DIR 已存在其它非 Git 项目文件，为避免覆盖请选择其它 --dir。"
+    fi
+    say "克隆源码到临时目录后合并到 $DIR（保留 data/ 与 .env）…"
+    git clone --branch "$REPO_BRANCH" --single-branch "$REPO_HTTPS" "$TMP_PREBUILT/gitrepo"
+    if [ ! -d "$DIR/.git" ]; then
+      cp -R "$TMP_PREBUILT/gitrepo/.git" "$DIR/.git"
+    fi
+    for f in "$TMP_PREBUILT/gitrepo"/*; do
+      bn="$(basename "$f")"
+      if [ "$bn" = "data" ] || [ "$bn" = ".env" ]; then continue; fi
+      cp -R "$f" "$DIR/$bn"
+    done
   fi
 fi
 
 cd "$DIR"
-
-# Existing .env defaults when user did not pass flags.
-if [ -f "$DIR/.env" ]; then
-  [ "$HOST_SET" = "0" ] && HOST="$(read_env_value HOST "$DIR/.env" || echo 127.0.0.1)"
-  [ -n "$HOST" ] || HOST="127.0.0.1"
-  if [ "$PORT" = "8787" ]; then
-    local_env_port="$(read_env_value PORT "$DIR/.env")"
-    [ -n "$local_env_port" ] && PORT="$local_env_port"
-  fi
-fi
 
 if [ "$PASSWORD_SET" = "0" ]; then
   PASSWORD="$(read_env_value ADMIN_PASSWORD "$DIR/.env")"
@@ -308,15 +358,48 @@ EOF
 chmod 600 "$DIR/.env"
 printf '%s\n' "$PORT" > "$DIR/.install-port"
 
-say "安装依赖…"
-if [ -f "$DIR/package-lock.json" ]; then
-  PATH="$SERVICE_PATH" npm ci --no-audit --no-fund
-else
-  PATH="$SERVICE_PATH" npm install --no-audit --no-fund
-fi
+if [ -n "$PREBUILT_STAGE" ]; then
+  stop_autostart
+  stop_local_process "$DIR" "$PORT"
+  sleep 0.5
 
-say "构建后端与前端…"
-PATH="$SERVICE_PATH" npm run build
+  say "部署预构建产物（替换 dist 与生产依赖，不编译）…"
+  rm -rf "$DIR/.dist-new" "$DIR/.dist-old" "$DIR/.nm-new" "$DIR/.nm-old"
+  cp -R "$PREBUILT_STAGE/dist" "$DIR/.dist-new"
+  if [ -d "$DIR/dist" ]; then mv "$DIR/dist" "$DIR/.dist-old"; fi
+  mv "$DIR/.dist-new" "$DIR/dist"
+  rm -rf "$DIR/.dist-old"
+
+  if [ -d "$PREBUILT_STAGE/node_modules" ]; then
+    cp -R "$PREBUILT_STAGE/node_modules" "$DIR/.nm-new"
+    if [ -d "$DIR/node_modules" ]; then mv "$DIR/node_modules" "$DIR/.nm-old"; fi
+    mv "$DIR/.nm-new" "$DIR/node_modules"
+    rm -rf "$DIR/.nm-old"
+  fi
+
+  cp "$PREBUILT_STAGE/package.json" "$DIR/package.json"
+  if [ -f "$PREBUILT_STAGE/package-lock.json" ]; then cp "$PREBUILT_STAGE/package-lock.json" "$DIR/package-lock.json"; fi
+  if [ -f "$PREBUILT_STAGE/manifest.json" ]; then cp "$PREBUILT_STAGE/manifest.json" "$DIR/manifest.json"; fi
+  mkdir -p "$DIR/scripts"
+  for f in restart-server.mjs update.mjs apply-prebuilt.mjs write-build-info.mjs; do
+    if [ -f "$PREBUILT_STAGE/scripts/$f" ]; then
+      cp "$PREBUILT_STAGE/scripts/$f" "$DIR/scripts/$f.tmp"
+      mv -f "$DIR/scripts/$f.tmp" "$DIR/scripts/$f"
+    fi
+  done
+  touch "$DIR/.prism-prebuilt"
+  ok "预构建部署完成（未执行 npm ci / 本地编译）。"
+else
+  rm -f "$DIR/.prism-prebuilt"
+  say "安装依赖…"
+  if [ -f "$DIR/package-lock.json" ]; then
+    PATH="$SERVICE_PATH" npm ci --no-audit --no-fund
+  else
+    PATH="$SERVICE_PATH" npm install --no-audit --no-fund
+  fi
+  say "构建后端与前端…"
+  PATH="$SERVICE_PATH" npm run build
+fi
 
 stop_autostart
 
@@ -352,6 +435,10 @@ if [ "$NO_AUTOSTART" = "0" ]; then
     <string>$HOST</string>
     <key>PORT</key>
     <string>$PORT</string>
+    <key>PRISM_SERVICE_KIND</key>
+    <string>launchd</string>
+    <key>PRISM_SERVICE_LABEL</key>
+    <string>$LAUNCHD_LABEL</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -391,6 +478,8 @@ ExecStart=$NODE_BIN dist/server/index.js
 Environment=PATH=$SERVICE_PATH
 Environment=HOST=$HOST
 Environment=PORT=$PORT
+Environment=PRISM_SERVICE_KIND=systemd
+Environment=PRISM_SERVICE_LABEL=$SYSTEMD_UNIT
 Restart=always
 RestartSec=3
 StandardOutput=append:$DIR/data/server.log

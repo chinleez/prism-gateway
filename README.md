@@ -26,7 +26,12 @@ npm start
 - 手动首次启动默认账号：`admin` / `admin123`（登录后请尽快在左下角修改）
 - 数据目录：`./data/gateway.db`
 
+### 一键脚本安装（GitHub Actions 预构建，含开机自启）
+
+默认安装 GitHub Actions 自动构建好的预构建包（含编译好的前后端和生产依赖，带 SHA-256 校验），**下载即运行，不在本地编译**；如预构建 Release 尚未发布则自动回退源码克隆编译。可选 `--source` 强制从源码编译。
+
 ### 一键脚本安装（自动配置开机自启）
+默认行为：
 
 支持 macOS（launchd 登录自启）和 Linux（systemd 开机自启）：
 
@@ -88,10 +93,14 @@ curl -fsSL https://raw.githubusercontent.com/chinleez/prism-gateway/main/install
 - 账号降级后后台循环探活：默认 `15s → 30s → 60s → 120s`（封顶）退避；401/403 用 `/models` 探测，429/5xx 用 `max_tokens: 1` 最小推理探测真实配额。也可用页面上的「手动降级 / 恢复调度 / 立即检测恢复」干预。
 - 404（上游模型名写错）只冷却单条线路，不降级整个账号。长期不用某账号请用「启用」开关停用。
 
-## 更新（从 GitHub 拉取）
+## 更新（GitHub Actions 预构建，秒级生效）
 
-- **管理台页面**：点左下角版本徽标 →「检查更新」查看与 GitHub 最新提交的差距；有新版可一键「拉取更新」（实时构建日志，不覆盖本地未提交修改），完成后点「立即重启并生效」。
-- **终端**：`npm run update`（拉取 + 构建），加 `-- --restart` 可同时重启 launchd / systemd 托管的服务；或 `bash install.sh --update`。
+每次推送 `main` 后，GitHub Actions（`.github/workflows/prebuilt.yml`）会自动做类型检查、跑测试、编译前后端，并打出包含 `dist` 与生产依赖的预构建包发布到 Release `latest`（带 `manifest.json` 和 sha256）。
+
+- **管理台页面**：点左下角版本徽标 →「检查更新」对比本地构建与 GitHub 最新版本；点「从 GitHub 拉取更新」会**直接下载预构建包替换运行文件（不执行本地 `tsc`/`vite` 编译，几秒内完成）**，完成后点「立即重启并生效」。若预构建尚未发布则自动回退 `git pull` + 本地构建。
+- **终端**：`npm run update` 同样默认应用预构建包（`-- --source` 强制源码编译，`-- --restart` 重启托管服务）；脚本安装也可运行 `install.sh --update`（默认应用预构建包并重启服务）。
+
+纯预构建安装的目录不含 `.git` 与开发依赖，体积更小；更新只替换程序文件，**不会动 `data/` 数据库与 `.env`**。
 
 ## 常用环境变量
 

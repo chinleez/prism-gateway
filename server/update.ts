@@ -52,7 +52,7 @@ export interface UpdateStatus {
   aheadCount: number | null;
   dirtyWorkingTree: boolean | null;
   checkedAt: string | null;
-  source: 'git' | 'github-api' | null;
+  source: 'git' | 'github-api' | 'release' | null;
   error: string | null;
   job: UpdateJob;
 }
@@ -145,6 +145,16 @@ export class UpdateManager {
     this.runningChildren.clear();
   }
 
+  private readBuildInfo(): { commit: string; version: string } | null {
+    try {
+      const info = JSON.parse(fs.readFileSync(path.join(this.rootDir, 'dist', 'build-info.json'), 'utf8')) as { commit?: string; version?: string };
+      if (info.commit && info.commit !== 'unknown') return { commit: info.commit, version: info.version || '' };
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
   private readVersionFromDisk(dir: string): string {
     try {
       const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as { version?: string };
@@ -215,13 +225,19 @@ export class UpdateManager {
   }
 
   private pullCapability(local: GitLocalInfo): { canPull: boolean; reason: string | null } {
-    if (!local.isGitRepo) {
-      return { canPull: false, reason: '当前运行目录不是 Git 克隆（例如 Docker 镜像或直接解压部署），请使用对应的部署方式升级。' };
-    }
-    if (!local.headFull) {
+    const hasPrebuiltScript = fs.existsSync(path.join(this.rootDir, 'scripts', 'apply-prebuilt.mjs'));
+    if (local.isGitRepo) {
+      if (local.headFull || hasPrebuiltScript) return { canPull: true, reason: null };
       return { canPull: false, reason: '无法读取当前 Git 提交信息（git 命令不可用或尚未提交）。' };
     }
-    return { canPull: true, reason: null };
+    if (hasPrebuiltScript) {
+      // Prebuilt-only installation (e.g. install.sh bundle): updates apply prebuilt releases directly.
+      return { canPull: true, reason: null };
+    }
+    return {
+      canPull: false,
+      reason: '当前运行目录不支持直接拉取更新（例如缺少更新脚本或 Docker 镜像），请重新运行 install.sh 或重新构建镜像升级。',
+    };
   }
 
   async checkStatus(force = false): Promise<UpdateStatus> {
@@ -274,11 +290,14 @@ export class UpdateManager {
 
   private baseStatus(local: GitLocalInfo): Omit<UpdateStatus, 'job'> {
     const cap = this.pullCapability(local);
+    const build = this.readBuildInfo();
+    const effectiveCommit = build?.commit ?? local.headFull;
+    const serviceKind = process.env.PRISM_SERVICE_KIND;
     const canRestart =
-      path.resolve(process.argv[1] ?? '') === path.join(this.rootDir, 'dist', 'server', 'index.js') &&
-      fs.existsSync(path.join(this.rootDir, 'scripts', 'restart-server.mjs'));
+      (Boolean(serviceKind) || path.resolve(process.argv[1] ?? '') === path.join(this.rootDir, 'dist', 'server', 'index.js')) &&
+      Boolean(serviceKind || fs.existsSync(path.join(this.rootDir, 'scripts', 'restart-server.mjs')));
     return {
-      version: local.version,
+      version: build?.version || local.version,
       branch: local.branch,
       repo: this.repo,
       repoUrl: this.repoUrl,
@@ -286,8 +305,8 @@ export class UpdateManager {
       canPull: cap.canPull,
       canRestart,
       pullDisabledReason: cap.reason,
-      currentCommit: local.headFull ? local.headFull.slice(0, 7) : null,
-      currentCommitFull: local.headFull,
+      currentCommit: effectiveCommit ? effectiveCommit.slice(0, 7) : null,
+      currentCommitFull: effectiveCommit,
       currentCommitDate: local.headDate,
       currentCommitMessage: local.headMessage,
       remoteUrl: local.remoteUrl,
@@ -312,6 +331,19 @@ export class UpdateManager {
     const base = this.baseStatus(local);
     const branch = local.branch || this.branch;
 
+    // Non-git prebuilt installs compare build-info commit with the GitHub prebuilt release manifest.
+    if (!local.isGitRepo) {
+      try {
+        return await this.checkViaReleaseManifest(base, branch);
+      } catch (error) {
+        try {
+          return await this.checkViaGitHubApi(base, branch, errorMessage(error));
+        } catch (apiError) {
+          return { ...base, branch, checkedAt: new Date().toISOString(), error: `获取 GitHub 更新信息失败：${errorMessage(apiError)}` };
+        }
+      }
+    }
+
     // Primary: git fetch from origin (works with SSH/HTTPS remotes and gives exact ahead/behind counts).
     if (local.isGitRepo) {
       try {
@@ -324,9 +356,26 @@ export class UpdateManager {
         ]);
         const latestFull = latestFullOut.trim();
         const [latestDate = null, ...msgParts] = logOut.trim().split('\0');
-        const [left = '0', right = '0'] = countOut.trim().split(/\s+/);
-        const aheadCount = Number.parseInt(left, 10) || 0;
-        const behindCount = Number.parseInt(right, 10) || 0;
+        let [left = '0', right = '0'] = countOut.trim().split(/\s+/);
+        let aheadCount = Number.parseInt(left, 10) || 0;
+        let behindCount = Number.parseInt(right, 10) || 0;
+        const installedCommit = this.readBuildInfo()?.commit ?? local.headFull;
+        if (installedCommit && installedCommit !== local.headFull) {
+          // Running a prebuilt dist different from local git HEAD: compare against installed build commit.
+          if (installedCommit === latestFull) {
+            aheadCount = 0;
+            behindCount = 0;
+          } else {
+            try {
+              const alt = (await this.git(['rev-list', '--left-right', '--count', `${installedCommit}...${latestFull}`])).trim().split(/\s+/);
+              aheadCount = Number.parseInt(alt[0] || '0', 10) || 0;
+              behindCount = Number.parseInt(alt[1] || '0', 10) || 0;
+            } catch {
+              behindCount = 1;
+              aheadCount = 0;
+            }
+          }
+        }
         let latestVersion: string | null = null;
         try {
           latestVersion = pkgOut ? (JSON.parse(pkgOut) as { version?: string }).version ?? null : null;
@@ -367,6 +416,31 @@ export class UpdateManager {
     }
 
     return this.checkViaGitHubApi(base, branch, null);
+  }
+
+  private async checkViaReleaseManifest(base: Omit<UpdateStatus, 'job'>, branch: string): Promise<Omit<UpdateStatus, 'job'>> {
+    const url = `https://github.com/${this.repo}/releases/latest/download/manifest.json`;
+    const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(15_000), headers: { 'User-Agent': 'prism-gateway-updater' } });
+    if (!res.ok) throw new Error(`预构建 Release HTTP ${res.status}`);
+    const manifest = (await res.json()) as { commit?: string; version?: string; builtAt?: string };
+    if (!manifest.commit) throw new Error('manifest.json 缺少 commit 字段');
+    const localCommit = base.currentCommitFull;
+    return {
+      ...base,
+      branch,
+      latestCommitFull: manifest.commit,
+      latestCommit: manifest.commit.slice(0, 7),
+      latestVersion: manifest.version ?? null,
+      latestCommitDate: manifest.builtAt ?? null,
+      latestCommitMessage: `GitHub Actions 预构建版本 v${manifest.version ?? ''} (${manifest.commit.slice(0, 7)})`,
+      latestCommitUrl: `https://github.com/${this.repo}/releases/tag/latest`,
+      updateAvailable: localCommit ? manifest.commit !== localCommit : true,
+      behindCount: localCommit && manifest.commit !== localCommit ? 1 : 0,
+      aheadCount: 0,
+      checkedAt: new Date().toISOString(),
+      source: 'release',
+      error: null,
+    };
   }
 
   private async checkViaGitHubApi(
@@ -444,22 +518,15 @@ export class UpdateManager {
     if (!cap.canPull) {
       throw new HttpError(400, cap.reason ?? '当前环境不支持自动拉取更新。', 'not_git_repo');
     }
-    if (local.dirty) {
-      throw new HttpError(
-        409,
-        '检测到本地源码有未提交的修改。为避免覆盖你的改动，自动拉取已取消；请先在终端处理后再试。',
-        'dirty_working_tree',
-      );
-    }
 
     this.job = {
       state: 'running',
-      step: '检查远端更新',
+      step: '下载 GitHub 预构建产物',
       startedAt: new Date().toISOString(),
       finishedAt: null,
-      logs: [`[prism-update] 开始从 GitHub (${this.repo}) 拉取更新…`],
+      logs: [`[prism-update] 开始更新（优先使用 GitHub Actions 预构建包，无需本地编译）…`],
       error: null,
-      pulledBefore: local.headFull,
+      pulledBefore: this.readBuildInfo()?.commit ?? local.headFull,
       pulledAfter: null,
       restartRequired: false,
     };
@@ -544,9 +611,56 @@ export class UpdateManager {
 
   private async runPullJob(): Promise<void> {
     try {
+      const beforeBuild = this.readBuildInfo()?.commit ?? (await this.git(['rev-parse', 'HEAD']).catch(() => '')).trim();
+      this.job.pulledBefore = beforeBuild || null;
+      this.job.step = '下载并应用预构建产物';
+
+      const scriptPath = path.join(this.rootDir, 'scripts', 'apply-prebuilt.mjs');
+      if (fs.existsSync(scriptPath)) {
+        this.logJob(`$ node scripts/apply-prebuilt.mjs（从 GitHub Release latest 下载预构建包）`);
+        const prebuiltRes = await this.runCommand(process.execPath, [scriptPath, '--dir', this.rootDir, '--repo', this.repo], 5 * 60_000);
+        if (prebuiltRes.code === 0) {
+          const resultLine = [...prebuiltRes.tail].reverse().find((l) => l.startsWith('PRISM_PREBUILT_RESULT='));
+          let applied = true;
+          let resultCommit: string | null = null;
+          if (resultLine) {
+            try {
+              const parsed = JSON.parse(resultLine.slice('PRISM_PREBUILT_RESULT='.length)) as { applied?: boolean; commit?: string };
+              applied = parsed.applied !== false;
+              resultCommit = parsed.commit ?? null;
+            } catch { /* ignore */ }
+          }
+          this.job.pulledAfter = resultCommit;
+          this.job.state = 'success';
+          this.job.step = null;
+          this.job.finishedAt = new Date().toISOString();
+          this.job.restartRequired = applied;
+          this.logJob(
+            applied
+              ? '[prism-update] 预构建更新已应用（未执行本地编译）。重启服务后生效。'
+              : '[prism-update] 当前已是最新预构建版本，无需重启。',
+          );
+          this.invalidateCache();
+          return;
+        }
+        this.logJob('[prism-update] 预构建包下载/应用失败，尝试回退到 git pull + 本地构建…');
+      }
+
+      // Fallback: git pull + local build (requires clean git working tree and .git).
+      const local = await this.readLocalGit();
+      if (!local.isGitRepo || !local.headFull) {
+        this.failJob('预构建包暂不可用，且当前目录不是 Git 克隆，无法回退源码构建；请稍后重试或检查网络。');
+        return;
+      }
+      if (local.dirty) {
+        this.failJob('预构建包暂不可用且本地源码存在未提交修改，为避免覆盖你的改动已停止回退 git 拉取；请稍后重试预构建更新。');
+        return;
+      }
+
       const before = (await this.git(['rev-parse', 'HEAD'])).trim();
       this.job.pulledBefore = before;
       this.job.step = '从 GitHub 拉取代码';
+
       this.logJob(`$ git fetch origin ${this.branch} && git merge --ff-only FETCH_HEAD`);
       const fetchRes = await this.runCommand('git', ['fetch', '--no-tags', 'origin', this.branch], 60_000);
       if (fetchRes.code !== 0) {
@@ -617,12 +731,43 @@ export class UpdateManager {
       throw new HttpError(409, '更新任务仍在进行中，请完成后再重启。', 'update_running');
     }
     const entry = path.resolve(process.argv[1] ?? '');
+    const serviceKind = process.env.PRISM_SERVICE_KIND;
+    const serviceLabel = process.env.PRISM_SERVICE_LABEL || 'com.prism-gateway';
+    if (serviceKind === 'launchd' && process.platform === 'darwin') {
+      const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
+      const timer = setTimeout(() => {
+        const child = spawn('/bin/sh', ['-c', `exec /bin/launchctl kickstart -k gui/${uid}/${serviceLabel}`], {
+          detached: true,
+          stdio: 'ignore',
+          env: process.env,
+        });
+        child.unref();
+        process.exit(0);
+      }, 700);
+      timer.unref();
+      return { ok: true };
+    }
+    if (serviceKind === 'systemd') {
+      const unit = `${serviceLabel.replace(/\.service$/, '')}.service`;
+      const timer = setTimeout(() => {
+        const child = spawn('/bin/sh', ['-c', `exec systemctl restart ${unit}`], {
+          detached: true,
+          stdio: 'ignore',
+          env: process.env,
+        });
+        child.unref();
+        process.exit(0);
+      }, 700);
+      timer.unref();
+      return { ok: true };
+    }
+
     const script = path.join(this.rootDir, 'scripts', 'restart-server.mjs');
     const distEntry = path.join(this.rootDir, 'dist', 'server', 'index.js');
-    if (entry !== distEntry || !fs.existsSync(script) || !fs.existsSync(distEntry)) {
+    if (path.resolve(process.argv[1] ?? '') !== distEntry || !fs.existsSync(script) || !fs.existsSync(distEntry)) {
       throw new HttpError(
         400,
-        '当前不是以编译后的 node dist/server/index.js 方式运行（如开发模式），请在终端重启服务使更新生效。',
+        '当前运行方式不支持自动重启（如开发模式），请在终端重启服务使更新生效。',
         'restart_unsupported',
       );
     }

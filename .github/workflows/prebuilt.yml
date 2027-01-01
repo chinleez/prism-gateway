@@ -1,0 +1,82 @@
+name: Build prebuilt bundle
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: prebuilt-release
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build server & web
+        run: npm run build
+
+      - name: Assemble prebuilt bundle
+        env:
+          BUILD_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          rm -rf .release-stage
+          mkdir -p .release-stage/scripts
+          cp -r dist .release-stage/dist
+          cp package.json package-lock.json .release-stage/
+          for f in restart-server.mjs update.mjs apply-prebuilt.mjs write-build-info.mjs; do
+            if [ -f "scripts/$f" ]; then cp "scripts/$f" ".release-stage/scripts/$f"; fi
+          done
+          # Install runtime-only dependencies (pure JS: express, zod, dotenv) into the bundle.
+          cd .release-stage
+          npm ci --omit=dev --no-audit --no-fund
+          cd ..
+          cp .release-stage/dist/build-info.json manifest.json
+          tar -czf prism-prebuilt.tar.gz -C .release-stage .
+          sha256sum prism-prebuilt.tar.gz > prism-prebuilt.tar.gz.sha256
+          ls -lh prism-prebuilt.tar.gz
+          cat manifest.json
+
+      - name: Publish rolling prebuilt release (tag: latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest \
+            prism-prebuilt.tar.gz \
+            prism-prebuilt.tar.gz.sha256 \
+            manifest.json \
+            --target "${{ github.sha }}" \
+            --title "Prism Gateway 预构建最新版 (latest)" \
+            --notes "GitHub Actions 自动构建产物（含编译好的 dist 与生产依赖，下载即运行，无需本地编译）。\n\nCommit: \`${{ github.sha }}\`\n"
+
+      - name: Summary
+        run: |
+          echo "### Prebuilt bundle published" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Commit: \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- URL: https://github.com/${{ github.repository }}/releases/latest" >> "$GITHUB_STEP_SUMMARY"

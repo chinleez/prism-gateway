@@ -149,7 +149,7 @@ export default function UpdateModal({ open, onClose, onStatusLoaded }: Props) {
         if (!restarting) onClose();
       }}
       title="版本与更新"
-      description="更新从 GitHub 仓库拉取（git pull），自动安装变更依赖并重新构建。"
+      description="默认下载 GitHub Actions 预构建产物直接替换（几秒内完成、无需本地编译），预构建未就绪时自动回退 git pull 并本地构建。"
       size="lg"
       footer={
         <>

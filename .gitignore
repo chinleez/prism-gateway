@@ -29,3 +29,7 @@ nohup.out
 # Always track lockfile even if a user global gitignore excludes it
 !package-lock.json
 .install-port
+.prism-update-*
+.release-stage
+prism-prebuilt.tar.gz*
+manifest.json
