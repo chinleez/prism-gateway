@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   Boxes,
@@ -314,6 +314,8 @@ function RouteFormModal({
   const { toast } = useToast();
   const [targetModelId, setTargetModelId] = useState('');
   const [providerId, setProviderId] = useState('');
+  const providersRef = useRef(providers);
+  providersRef.current = providers;
   const [upstreamModel, setUpstreamModel] = useState('');
   const [priority, setPriority] = useState('1');
   const [weight, setWeight] = useState('1');
@@ -329,7 +331,8 @@ function RouteFormModal({
   useEffect(() => {
     if (!open) return;
     setTargetModelId(route?.modelId ?? model?.id ?? '');
-    setProviderId(route?.providerId ?? providers.find((p) => p.enabled)?.id ?? providers[0]?.id ?? '');
+    const providerList = providersRef.current;
+    setProviderId(route?.providerId ?? providerList.find((p) => p.enabled)?.id ?? providerList[0]?.id ?? '');
     setUpstreamModel(route?.upstreamModel ?? '');
     setPriority(String(route?.priority ?? 1));
     setWeight(String(route?.weight ?? 1));
@@ -341,7 +344,7 @@ function RouteFormModal({
     setFieldErrors({});
     setFormError(null);
     setBusy(false);
-  }, [open, route, providers]);
+  }, [open, route, model]);
 
   const handleProviderChange = (nextId: string) => {
     setProviderId(nextId);

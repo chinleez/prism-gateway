@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Layers } from 'lucide-react';
 import { adminApi, getErrorMessage } from '../api';
 import { BALANCE_MODE_LABEL, STRATEGY_LABEL } from '../format';
@@ -26,9 +26,14 @@ export default function MergeModelsModal({ open, models, initialTargetId, onClos
   const [busy, setBusy] = useState(false);
   const [confirmStep, setConfirmStep] = useState(false);
 
+  // Keep latest list in a ref so background polling refreshes don't wipe user's selection/form state.
+  const modelsRef = useRef(models);
+  modelsRef.current = models;
+
   useEffect(() => {
     if (!open) return;
-    const target = (initialTargetId && models.find((m) => m.id === initialTargetId)) || models[0] || null;
+    const list = modelsRef.current;
+    const target = (initialTargetId && list.find((m) => m.id === initialTargetId)) || list[0] || null;
     setTargetChoice(target ? target.id : '__new__');
     setNewModelName('');
     setSourceIds(new Set());
@@ -36,7 +41,7 @@ export default function MergeModelsModal({ open, models, initialTargetId, onClos
     setStrategy(target?.strategy ?? 'priority');
     setBusy(false);
     setConfirmStep(false);
-  }, [open, initialTargetId, models]);
+  }, [open, initialTargetId]);
 
   const targetModel = useMemo(
     () => (targetChoice === '__new__' ? null : models.find((m) => m.id === targetChoice) ?? null),
