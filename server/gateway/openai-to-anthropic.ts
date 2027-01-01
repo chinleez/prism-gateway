@@ -293,7 +293,7 @@ export function openAIResponseToAnthropic(json: unknown, model: string): Json {
   const content: Json[] = [];
 
   if (typeof message.reasoning_content === 'string' && message.reasoning_content.length > 0) {
-    content.push({ type: 'thinking', thinking: message.reasoning_content });
+    content.push({ type: 'thinking', thinking: message.reasoning_content, signature: '' });
   }
   if (typeof message.content === 'string' && message.content.length > 0) {
     content.push({ type: 'text', text: message.content });
@@ -405,7 +405,7 @@ export async function* openAIStreamToAnthropic(
     const index = nextBlockIndex++;
     openBlock = { index, kind };
     const contentBlock =
-      kind === 'thinking' ? { type: 'thinking', thinking: '' } : { type: 'text', text: '' };
+      kind === 'thinking' ? { type: 'thinking', thinking: '', signature: '' } : { type: 'text', text: '' };
     out.push(anthropicEvent('content_block_start', { type: 'content_block_start', index, content_block: contentBlock }));
     return out;
   };
