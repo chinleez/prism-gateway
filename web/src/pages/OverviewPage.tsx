@@ -4,21 +4,16 @@ import {
   Activity,
   ArrowRight,
   Boxes,
-  Check,
   Coins,
-  KeyRound,
   RefreshCw,
   ScrollText,
   Server,
-  Terminal,
   Timer,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { adminApi, getErrorMessage } from '../api';
 import TrafficChart from '../components/TrafficChart';
-import PrismBeam from '../components/PrismBeam';
 import {
-  CopyButton,
   EmptyState,
   ErrorBanner,
   HttpStatusBadge,
@@ -38,7 +33,6 @@ import {
 import type { Model, Provider, RequestLog, Stats, StatsRange } from '../types';
 
 type LoadMode = 'initial' | 'refresh' | 'range' | 'auto';
-type SnippetTab = 'chat' | 'stream' | 'anthropic' | 'embeddings';
 
 const RANGE_SUBTITLE: Record<StatsRange, string> = {
   '24h': '最近 24 小时 · 按小时聚合',
@@ -169,248 +163,9 @@ function StatCard({
   );
 }
 
-function HeroBanner({
-  modelsCount,
-  enabledRoutes,
-  providersCount,
-  keysCount,
-  doneCount,
-}: {
-  modelsCount: number;
-  enabledRoutes: number;
-  providersCount: number;
-  keysCount: number;
-  doneCount: number;
-}) {
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:8787';
-  const endpoint = `${origin}/v1`;
-  return (
-    <section className="panel relative overflow-hidden">
-      <div
-        className="pointer-events-none absolute inset-0"
-        style={{
-          background:
-            'radial-gradient(620px 280px at 78% 30%, rgba(139, 92, 246, 0.18), transparent 70%), radial-gradient(420px 220px at 92% 75%, rgba(34, 211, 238, 0.1), transparent 70%)',
-        }}
-        aria-hidden="true"
-      />
-      <div className="bg-grid pointer-events-none absolute inset-0 opacity-60" aria-hidden="true" />
-      <div className="relative grid items-center gap-6 p-6 sm:p-7 lg:grid-cols-[1.25fr_0.85fr] lg:gap-4">
-        <div className="min-w-0">
-          <div className="inline-flex items-center gap-2 rounded-full border border-violet-400/25 bg-violet-500/[0.08] px-2.5 py-1 text-[11px] font-medium text-violet-200">
-            <span className="live-dot glow-dot text-cyan-300" />
-            Unified OpenAI-compatible endpoint
-          </div>
-          <h2 className="mt-3.5 text-[26px] font-semibold leading-tight tracking-[-0.025em] text-[var(--text-strong)] sm:text-[30px]">
-            一处接入，调度你的
-            <span className="gradient-text-prism bg-clip-text text-transparent">全部模型线路</span>
-          </h2>
-          <p className="mt-2.5 max-w-xl text-[13px] leading-relaxed text-slate-400">
-            客户端只需指向网关的 <span className="font-mono text-slate-300">/v1</span>，Prism 负责上游选择、负载与故障切换。当前已就绪{' '}
-            <span className="font-medium text-slate-200">{modelsCount}</span> 个模型、
-            <span className="font-medium text-slate-200">{enabledRoutes}</span> 条可用线路、
-            <span className="font-medium text-slate-200">{providersCount}</span> 个供应商与
-            <span className="font-medium text-slate-200">{keysCount}</span> 个密钥。
-          </p>
-
-          <div className="mt-5 flex flex-wrap items-center gap-2.5">
-            <div className="chip-dark flex items-center gap-1 rounded-xl border border-white/[0.09] py-1.5 pl-3.5 pr-1.5">
-              <span className="mr-2 select-none font-mono text-xs text-slate-600">$</span>
-              <code className="font-mono text-[12.5px] text-cyan-100/90">{endpoint}</code>
-              <CopyButton text={endpoint} label="复制地址" className="ml-2" />
-            </div>
-            <Link to={keysCount === 0 ? '/keys' : '/models'} className="btn btn-primary">
-              {keysCount === 0 ? <KeyRound className="h-3.5 w-3.5" /> : <Boxes className="h-3.5 w-3.5" />}
-              {keysCount === 0 ? '创建 API 密钥' : doneCount < 3 ? '继续完善配置' : '管理模型与线路'}
-            </Link>
-          </div>
-        </div>
-
-        <div className="relative hidden items-center justify-center sm:flex">
-          <div className="w-full max-w-[400px]">
-            <PrismBeam />
-          </div>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function HighlightedCurl({ code }: { code: string }) {
-  const tokenRe = /("(?:[^"\\]|\\.)*")|(curl\b)|(--[\w-]+|-[A-Za-z]\b)|(https?:\/\/[^\s"']+)/g;
-  const elements: ReactNode[] = [];
-  code.split('\n').forEach((line, lineIndex) => {
-    let last = 0;
-    let match: RegExpExecArray | null;
-    const parts: ReactNode[] = [];
-    tokenRe.lastIndex = 0;
-    while ((match = tokenRe.exec(line)) !== null) {
-      if (match.index > last) parts.push(line.slice(last, match.index));
-      const [text, str, cmd, flag, url] = match;
-      const cls = str
-        ? 'text-emerald-300/90'
-        : cmd
-          ? 'text-violet-300 font-semibold'
-          : flag
-            ? 'text-sky-300'
-            : url
-              ? 'text-cyan-200'
-              : '';
-      parts.push(
-        <span key={`${lineIndex}-${match.index}`} className={cls}>
-          {text}
-        </span>,
-      );
-      last = match.index + text.length;
-    }
-    if (last < line.length) parts.push(line.slice(last));
-    elements.push(
-      <span key={lineIndex}>
-        {parts}
-        {'\n'}
-      </span>,
-    );
-  });
-  return <>{elements}</>;
-}
-
-function TerminalSnippet({ code }: { code: string }) {
-  return (
-    <div className="terminal">
-      <div className="terminal-head">
-        <div className="flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-rose-400/60" />
-          <span className="h-2.5 w-2.5 rounded-full bg-amber-400/60" />
-          <span className="h-2.5 w-2.5 rounded-full bg-emerald-400/60" />
-        </div>
-        <div className="ml-2 flex items-center gap-1.5 text-[11px] text-slate-500">
-          <Terminal className="h-3 w-3" />
-          bash
-        </div>
-        <div className="ml-auto">
-          <CopyButton text={code} label="复制命令" className="btn-secondary" />
-        </div>
-      </div>
-      <pre className="code-block scroll-thin !border-0 !bg-transparent whitespace-pre text-[12.5px] leading-[1.75]">
-        <HighlightedCurl code={code} />
-      </pre>
-    </div>
-  );
-}
-
-function OnboardingCard({
-  steps,
-  doneCount,
-  currentIndex,
-}: {
-  steps: Array<{
-    key: string;
-    title: string;
-    description: string;
-    done: boolean;
-    to: string;
-    cta: string;
-    icon: typeof Server;
-  }>;
-  doneCount: number;
-  currentIndex: number;
-}) {
-  return (
-    <section className="panel p-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-[14px] font-semibold text-slate-100">三步完成接入</h2>
-          <p className="mt-0.5 text-xs text-slate-500">配置上游、暴露模型、生成密钥，然后把客户端的 Base URL 指向这里。</p>
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="text-xs tabular-nums text-slate-400">已完成 {doneCount} / {steps.length}</span>
-          <div className="h-1.5 w-24 overflow-hidden rounded-full bg-white/[0.06]">
-            <div
-              className="h-full rounded-full transition-all duration-500"
-              style={{
-                width: `${(doneCount / steps.length) * 100}%`,
-                backgroundImage: 'linear-gradient(90deg, #8b5cf6, #22d3ee)',
-              }}
-            />
-          </div>
-        </div>
-      </div>
-      <div className="mt-4 grid gap-3 md:grid-cols-3">
-        {steps.map((step, index) => {
-          const isCurrent = index === currentIndex;
-          return (
-            <div
-              key={step.key}
-              className={cn(
-                'flex flex-col rounded-xl border p-4 transition-colors',
-                step.done
-                  ? 'border-emerald-400/20 bg-emerald-400/[0.04]'
-                  : isCurrent
-                    ? 'border-violet-400/30 bg-violet-500/[0.07]'
-                    : 'border-white/[0.07] bg-white/[0.02]',
-              )}
-            >
-              <div className="flex items-center gap-2.5">
-                <span
-                  className={cn(
-                    'flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-[11px] font-semibold',
-                    step.done
-                      ? 'border-emerald-400/30 bg-emerald-400/15 text-emerald-300'
-                      : isCurrent
-                        ? 'text-white'
-                        : 'border-white/10 bg-white/[0.04] text-slate-500',
-                  )}
-                  style={
-                    isCurrent && !step.done
-                      ? { backgroundImage: 'linear-gradient(135deg, #8b5cf6, #22d3ee)' }
-                      : undefined
-                  }
-                >
-                  {step.done ? <Check className="h-3.5 w-3.5" /> : index + 1}
-                </span>
-                <div className="flex items-center gap-2">
-                  <step.icon className={cn('h-4 w-4', step.done ? 'text-emerald-300' : isCurrent ? 'text-violet-300' : 'text-slate-500')} />
-                  <span className={cn('text-[13.5px] font-medium', step.done ? 'text-slate-200' : 'text-slate-100')}>
-                    {step.title}
-                  </span>
-                </div>
-                {step.done && (
-                  <span className="badge badge-success ml-auto">已完成</span>
-                )}
-                {isCurrent && <span className="badge badge-violet ml-auto">下一步</span>}
-              </div>
-              <p className="mt-2 flex-1 text-xs leading-relaxed text-slate-500">{step.description}</p>
-              <div className="mt-3.5">
-                {step.done ? (
-                  <Link
-                    to={step.to}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-emerald-300/90 transition-colors hover:text-emerald-200"
-                  >
-                    查看配置
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </Link>
-                ) : (
-                  <Link
-                    to={step.to}
-                    className={cn('btn btn-sm', isCurrent ? 'btn-primary' : 'btn-secondary')}
-                  >
-                    {step.cta}
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </Link>
-                )}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
 function OverviewSkeleton() {
   return (
     <div className="space-y-4">
-      <div className="skeleton h-[188px] w-full rounded-2xl" />
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {Array.from({ length: 4 }, (_, index) => (
           <div key={index} className="skeleton h-[132px] w-full rounded-2xl" />
@@ -438,7 +193,6 @@ export default function OverviewPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [statsLoading, setStatsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [snippetTab, setSnippetTab] = useState<SnippetTab>('chat');
 
   const loadedRef = useRef(false);
   const seqRef = useRef(0);
@@ -502,70 +256,6 @@ export default function OverviewPage() {
   const refresh = () => {
     void loadData(loadedRef.current ? 'refresh' : 'initial', range);
   };
-
-  const onboarding = useMemo(() => {
-    if (!stats) return null;
-    const steps = [
-      {
-        key: 'provider',
-        title: '添加供应商',
-        description: '接入至少一个 OpenAI 兼容或 Anthropic 原生上游，填入 Base URL 与 API Key。',
-        done: stats.counts.providers > 0,
-        to: '/providers',
-        cta: '去添加供应商',
-        icon: Server,
-      },
-      {
-        key: 'route',
-        title: '创建模型与线路',
-        description: '为对外模型名配置至少一条可用线路，失败时可按策略自动切换。',
-        done: stats.counts.enabledRoutes > 0,
-        to: '/models',
-        cta: '去配置模型',
-        icon: Boxes,
-      },
-      {
-        key: 'key',
-        title: '创建 API 密钥',
-        description: '生成 sk-prism- 密钥，把客户端的 Base URL 指向网关的 /v1。',
-        done: stats.counts.enabledApiKeys > 0,
-        to: '/keys',
-        cta: '去创建密钥',
-        icon: KeyRound,
-      },
-    ];
-    return { steps, doneCount: steps.filter((step) => step.done).length, currentIndex: steps.findIndex((step) => !step.done) };
-  }, [stats]);
-
-  const { chatModel, embedModel } = useMemo(() => {
-    const usable = models.filter(
-      (model) => model.enabled && model.routes.some((route) => route.enabled && route.providerEnabled),
-    );
-    const looksEmbedding = (model: Model) =>
-      /embed/i.test(model.name) || model.routes.some((route) => /embed/i.test(route.upstreamModel));
-    const chat =
-      usable.find((model) => !looksEmbedding(model)) ??
-      models.find((model) => model.enabled && !/embed/i.test(model.name));
-    const embed =
-      usable.find((model) => looksEmbedding(model)) ??
-      models.find((model) => model.enabled && looksEmbedding(model));
-    return {
-      chatModel: chat?.name ?? 'gpt-4o-mini',
-      embedModel: embed?.name ?? chat?.name ?? 'text-embedding-3-small',
-    };
-  }, [models]);
-
-  const snippets = useMemo(() => {
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:8787';
-    const base = `${origin}/v1`;
-    const headers = `  -H "Authorization: Bearer <YOUR_API_KEY>" \\\n  -H "Content-Type: application/json" \\`;
-    return {
-      chat: `curl ${base}/chat/completions \\\n${headers}\n  -d '{\n    "model": "${chatModel}",\n    "messages": [\n      {"role": "user", "content": "你好，介绍一下你自己"}\n    ]\n  }'`,
-      stream: `curl -N ${base}/chat/completions \\\n${headers}\n  -d '{\n    "model": "${chatModel}",\n    "stream": true,\n    "messages": [\n      {"role": "user", "content": "用三句话介绍一下 Prism Gateway"}\n    ]\n  }'`,
-      anthropic: `curl ${base}/messages \\\n  -H "x-api-key: <YOUR_API_KEY>" \\\n  -H "anthropic-version: 2023-06-01" \\\n  -H "Content-Type: application/json" \\\n  -d '{\n    "model": "${chatModel}",\n    "max_tokens": 1024,\n    "messages": [\n      {"role": "user", "content": "你好，介绍一下你自己"}\n    ]\n  }'`,
-      embeddings: `curl ${base}/embeddings \\\n${headers}\n  -d '{\n    "model": "${embedModel}",\n    "input": "Prism Gateway 把多个模型供应商聚合在一个接口后面"\n  }'`,
-    } satisfies Record<SnippetTab, string>;
-  }, [chatModel, embedModel]);
 
   const providerTpsRows = useMemo(() => {
     const byId = new Map(
@@ -635,24 +325,8 @@ export default function OverviewPage() {
 
       {loading && !stats ? (
         <OverviewSkeleton />
-      ) : stats && totals && counts && onboarding ? (
+      ) : stats && totals && counts ? (
         <>
-          <HeroBanner
-            modelsCount={counts.enabledModels}
-            enabledRoutes={counts.enabledRoutes}
-            providersCount={counts.enabledProviders}
-            keysCount={counts.enabledApiKeys}
-            doneCount={onboarding.doneCount}
-          />
-
-          {onboarding.doneCount < onboarding.steps.length && (
-            <OnboardingCard
-              steps={onboarding.steps}
-              doneCount={onboarding.doneCount}
-              currentIndex={onboarding.currentIndex}
-            />
-          )}
-
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <StatCard
               tone="violet"
@@ -1013,44 +687,6 @@ export default function OverviewPage() {
             </section>
           </div>
 
-          <section className="panel spotlight overflow-hidden p-5">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <h2 className="text-[14px] font-semibold text-slate-100">快速接入</h2>
-                <p className="mt-0.5 text-xs leading-relaxed text-slate-500">
-                  兼容 OpenAI 接口，任何 OpenAI SDK 都可以直接把{' '}
-                  <code className="rounded bg-black/35 px-1.5 py-0.5 font-mono text-[11px] text-slate-300">
-                    base_url
-                  </code>{' '}
-                  指向{' '}
-                  <code className="rounded bg-black/35 px-1.5 py-0.5 font-mono text-[11px] text-slate-300">
-                    {typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:8787'}/v1
-                  </code>
-                  。
-                </p>
-              </div>
-              <Segmented
-                value={snippetTab}
-                onChange={setSnippetTab}
-                options={[
-                  { value: 'chat', label: '对话' },
-                  { value: 'stream', label: '流式输出' },
-                  { value: 'anthropic', label: 'Anthropic Messages' },
-                  { value: 'embeddings', label: 'Embeddings' },
-                ]}
-              />
-            </div>
-            <div className="mt-4">
-              <TerminalSnippet code={snippets[snippetTab]} />
-            </div>
-            <p className="mt-2.5 text-xs text-slate-600">
-              {snippetTab === 'embeddings'
-                ? 'Embeddings 请求只会路由到「OpenAI 兼容」类型的线路；Anthropic 线路会自动跳过。'
-                : snippetTab === 'anthropic'
-                  ? '原生 Anthropic 入口：命中 Anthropic 上游时原生透传，命中 OpenAI 兼容上游时自动双向转换协议与工具调用。'
-                  : '把 <YOUR_API_KEY> 替换成你在「API 密钥」页面创建的 sk-prism- 密钥；示例模型为当前可用的对外模型名。'}
-            </p>
-          </section>
         </>
       ) : null}
     </div>
