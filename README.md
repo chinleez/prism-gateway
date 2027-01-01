@@ -76,7 +76,8 @@ curl -fsSL https://raw.githubusercontent.com/chinleez/prism-gateway/main/install
   ```
   然后 `export PRISM_API_KEY="sk-prism-你的密钥"` 运行 `codex`。
 - **OpenAI / Anthropic 官方 SDK**：分别把 `base_url` 设为 `http://127.0.0.1:8787/v1`（OpenAI）或 `http://127.0.0.1:8787`（Anthropic），API Key 填 Prism 密钥即可。
-- **Cursor、OpenCode、Cline、Roo Code、Continue、Cherry Studio 等**：选 OpenAI Compatible 提供商，Base URL 填 `http://127.0.0.1:8787/v1`，Key 填 `sk-prism-...`，模型选对外模型名。
+- **OpenCode**（已用 OpenCode CLI v2.7 真机实测 `shell` 工具执行闭环）：选 OpenAI Compatible 提供商，Base URL 填 `http://<网关地址>:8787/v1`，Key 填 `sk-prism-...`；也可选 Anthropic 提供商指向 `http://<网关地址>:8787`（走 `/v1/messages`）。
+- **Cursor、Cline、Roo Code、Continue、Cherry Studio 等**：选 OpenAI Compatible 提供商，Base URL 填 `http://127.0.0.1:8787/v1`，Key 填 `sk-prism-...`，模型选对外模型名。
 - **接入 RouterPlus 等聚合上游**：作为供应商填 `OpenAI 兼容`、Base URL `https://api.routerplus.com/v1`、Key `tm_vk_...` 即可；RouterPlus 默认的 usage 流块、`cost` 和 `reasoning_content` 都能正常透传与统计。
 
 小提示：流式请求如需确保统计到输出 TPS，建议客户端带 `stream_options: {"include_usage": true}`（Anthropic 原生上游和网关桥接的请求会自动带）。
