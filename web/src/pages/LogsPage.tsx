@@ -25,8 +25,10 @@ import { useDebouncedValue } from '../hooks';
 import {
   endpointLabel,
   formatDateTime,
+  formatCompact,
   formatLatency,
   formatNumber,
+  formatPercent,
   formatRelative,
   formatShortTime,
 } from '../format';
@@ -73,6 +75,12 @@ function LogDetailModal({
     ['输入 Tokens', log.promptTokens !== null ? formatNumber(log.promptTokens) : '—'],
     ['输出 Tokens', log.completionTokens !== null ? formatNumber(log.completionTokens) : '—'],
     ['总 Tokens', log.totalTokens !== null ? formatNumber(log.totalTokens) : '—'],
+    [
+      '缓存 Token',
+      log.cachedTokens !== null
+        ? `命中 ${formatNumber(log.cachedTokens)}${log.cacheWriteTokens !== null ? ` · 写入 ${formatNumber(log.cacheWriteTokens)}` : ''}（命中率 ${formatPercent(log.cacheHitRate)}）`
+        : '—（上游未上报缓存数据）',
+    ],
   ];
 
   return (
@@ -418,6 +426,7 @@ export default function LogsPage() {
                       </span>
                       <span className="shrink-0 tabular-nums">
                         {log.totalTokens !== null ? `${formatNumber(log.totalTokens)} tok` : ''}
+                        {log.cachedTokens !== null ? ` · 缓存 ${formatCompact(log.cachedTokens)}` : ''}
                       </span>
                     </div>
                     {!log.success && log.error && (
@@ -502,6 +511,12 @@ export default function LogsPage() {
                       </td>
                       <td className="whitespace-nowrap text-right text-xs tabular-nums text-slate-400">
                         {log.totalTokens !== null ? formatNumber(log.totalTokens) : '—'}
+                        {log.cachedTokens !== null && (
+                          <div className="mt-0.5 text-[10.5px] text-teal-300/80">
+                            缓存 {formatCompact(log.cachedTokens)}
+                            {log.cacheHitRate !== null ? ` · ${formatPercent(log.cacheHitRate)}` : ''}
+                          </div>
+                        )}
                       </td>
                       <td className="whitespace-nowrap text-right">
                         <span

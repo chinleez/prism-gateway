@@ -69,6 +69,8 @@ function logCommon(deps: GatewayDeps, ctx: ProxyContext, base: { startedAt: numb
     upstreamLatencyMs: outcome.upstreamLatencyMs,
     firstTokenMs: outcome.firstTokenMs,
     usage: outcome.usage,
+    cachedTokens: outcome.usage?.cached_tokens ?? null,
+    cacheWriteTokens: outcome.usage?.cache_write_tokens ?? null,
     streamed: ctx.stream,
     attempts: base.attempts,
     error: outcome.error,
@@ -308,6 +310,8 @@ export async function dispatchResponses(
       upstreamLatencyMs: null,
       firstTokenMs: null,
       usage: null,
+      cachedTokens: null,
+      cacheWriteTokens: null,
       streamed: ctx.stream,
       attempts,
       error: '客户端提前断开连接',
@@ -333,6 +337,8 @@ export async function dispatchResponses(
     upstreamLatencyMs: null,
     firstTokenMs: null,
     usage: null,
+    cachedTokens: null,
+    cacheWriteTokens: null,
     streamed: ctx.stream,
     attempts,
     error: attempts > 1 ? `已尝试 ${attempts} 条线路；最后错误：${lastError?.message ?? ''}` : lastError?.message ?? null,
@@ -601,7 +607,15 @@ function imageUsageFromJson(json: unknown): Usage | null {
   const prompt = typeof rec.prompt_tokens === 'number' ? rec.prompt_tokens : typeof rec.input_tokens === 'number' ? rec.input_tokens : 0;
   const completion = typeof rec.completion_tokens === 'number' ? rec.completion_tokens : typeof rec.output_tokens === 'number' ? rec.output_tokens : 0;
   const total = typeof rec.total_tokens === 'number' ? rec.total_tokens : prompt + completion;
-  return total > 0 || prompt > 0 || completion > 0 ? { prompt_tokens: prompt, completion_tokens: completion, total_tokens: total } : null;
+  if (!(total > 0 || prompt > 0 || completion > 0)) return null;
+  const details = (rec.input_tokens_details ?? rec.prompt_tokens_details) as Record<string, unknown> | undefined;
+  const cached = details && typeof details.cached_tokens === 'number' ? Math.round(details.cached_tokens) : undefined;
+  return {
+    prompt_tokens: prompt,
+    completion_tokens: completion,
+    total_tokens: total,
+    ...(cached !== undefined ? { cached_tokens: cached } : {}),
+  };
 }
 
 export async function dispatchImagesGenerations(
@@ -669,6 +683,8 @@ export async function dispatchImagesGenerations(
               upstreamLatencyMs: Date.now() - startedAt,
               firstTokenMs: null,
               usage: null,
+              cachedTokens: null,
+              cacheWriteTokens: null,
               streamed: wantsStream,
               attempts,
               error: msg,
@@ -721,6 +737,8 @@ export async function dispatchImagesGenerations(
             upstreamLatencyMs: Date.now() - startedAt,
             firstTokenMs,
             usage: tracker.usage(),
+            cachedTokens: tracker.usage()?.cached_tokens ?? null,
+            cacheWriteTokens: tracker.usage()?.cache_write_tokens ?? null,
             streamed: true,
             attempts,
             error: null,
@@ -756,6 +774,8 @@ export async function dispatchImagesGenerations(
           upstreamLatencyMs: Date.now() - startedAt,
           firstTokenMs: null,
           usage: imageUsageFromJson(json),
+          cachedTokens: imageUsageFromJson(json)?.cached_tokens ?? null,
+          cacheWriteTokens: imageUsageFromJson(json)?.cache_write_tokens ?? null,
           streamed: false,
           attempts,
           error: null,
@@ -794,6 +814,8 @@ export async function dispatchImagesGenerations(
       upstreamLatencyMs: null,
       firstTokenMs: null,
       usage: null,
+      cachedTokens: null,
+      cacheWriteTokens: null,
       streamed: ctx.body.stream === true,
       attempts,
       error: '客户端提前断开连接',
@@ -818,6 +840,8 @@ export async function dispatchImagesGenerations(
     upstreamLatencyMs: null,
     firstTokenMs: null,
     usage: null,
+    cachedTokens: null,
+    cacheWriteTokens: null,
     streamed: ctx.body.stream === true,
     attempts,
     error: attempts > 1 ? `已尝试 ${attempts} 条线路；最后错误：${lastError?.message ?? message}` : lastError?.message ?? message,

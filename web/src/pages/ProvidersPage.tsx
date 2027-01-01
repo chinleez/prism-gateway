@@ -30,7 +30,7 @@ import {
   Toggle,
   cn,
 } from '../components/ui';
-import { PROVIDER_TYPE_LABEL, formatLatency, formatRelative, formatTimeout } from '../format';
+import { PROVIDER_TYPE_LABEL, formatCompact, formatLatency, formatPercent, formatRelative, formatTimeout } from '../format';
 import { useNow } from '../hooks';
 import type { DegradeKind, Provider, ProviderInput, ProviderTestResult, ProviderType } from '../types';
 
@@ -733,6 +733,21 @@ export default function ProvidersPage() {
                       {provider.avgTtftMs24h !== null && `首字 ${formatLatency(provider.avgTtftMs24h)} · `}样本 {provider.tpsSamples24h} 次
                     </span>
                   </div>
+
+                  {(provider.cacheHitRate24h !== null || provider.cachedTokens24h > 0) && (
+                    <div
+                      className="mx-5 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-teal-400/15 bg-teal-400/[0.04] px-3 py-1.5 text-[11.5px]"
+                      title="缓存命中率 = 命中缓存的输入 Token ÷ 上报了缓存数据的请求总输入 Token"
+                    >
+                      <span className="text-slate-400">24h 缓存命中率</span>
+                      <span className="font-mono text-[13px] font-semibold tabular-nums text-teal-300">
+                        {formatPercent(provider.cacheHitRate24h)}
+                      </span>
+                      <span className="ml-auto text-[11px] text-slate-500">
+                        命中 {formatCompact(provider.cachedTokens24h)} · 写入 {formatCompact(provider.cacheWriteTokens24h)} tok
+                      </span>
+                    </div>
+                  )}
 
                   {provider.extraHeaderNames.length > 0 && (
                     <div className="mt-3 flex flex-wrap items-center gap-1.5 px-5">

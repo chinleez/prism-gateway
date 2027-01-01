@@ -9,6 +9,7 @@ import {
   ScrollText,
   Server,
   Timer,
+  Zap,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { adminApi, getErrorMessage } from '../api';
@@ -45,6 +46,7 @@ const STAT_TONES = {
   cyan: 'border-cyan-400/25 bg-cyan-500/10 text-cyan-300 shadow-[0_0_24px_-8px_rgba(34,211,238,0.6)]',
   amber: 'border-amber-400/25 bg-amber-500/10 text-amber-300 shadow-[0_0_24px_-8px_rgba(245,158,11,0.5)]',
   emerald: 'border-emerald-400/25 bg-emerald-500/10 text-emerald-300 shadow-[0_0_24px_-8px_rgba(16,185,129,0.5)]',
+  teal: 'border-teal-400/25 bg-teal-500/10 text-teal-300 shadow-[0_0_24px_-8px_rgba(20,184,166,0.5)]',
 } as const;
 
 const STAT_SPARK_COLOR = {
@@ -52,6 +54,7 @@ const STAT_SPARK_COLOR = {
   cyan: ['#22d3ee', '#0ea5e9'],
   amber: ['#fbbf24', '#f59e0b'],
   emerald: ['#34d399', '#10b981'],
+  teal: ['#2dd4bf', '#0d9488'],
 } as const;
 
 function MiniSparkline({ values, tone }: { values: number[]; tone: keyof typeof STAT_TONES }) {
@@ -166,8 +169,8 @@ function StatCard({
 function OverviewSkeleton() {
   return (
     <div className="space-y-4">
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {Array.from({ length: 4 }, (_, index) => (
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+        {Array.from({ length: 5 }, (_, index) => (
           <div key={index} className="skeleton h-[132px] w-full rounded-2xl" />
         ))}
       </div>
@@ -272,6 +275,8 @@ export default function OverviewPage() {
           tpsSamples: stat?.tpsSamples ?? 0,
           avgTtftMs: stat?.avgTtftMs ?? null,
           requests: stat?.requests ?? 0,
+          cachedTokens: stat?.cachedTokens ?? 0,
+          cacheHitRate: stat?.cacheHitRate ?? null,
         };
       })
       .sort((a, b) => {
@@ -327,7 +332,7 @@ export default function OverviewPage() {
         <OverviewSkeleton />
       ) : stats && totals && counts ? (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
             <StatCard
               tone="violet"
               icon={<Activity className="h-4 w-4" />}
@@ -355,6 +360,22 @@ export default function OverviewPage() {
               value={formatCompact(totals.totalTokens)}
               values={stats.series.map((point) => point.tokens)}
               sub={`输入 ${formatCompact(totals.promptTokens)} · 输出 ${formatCompact(totals.completionTokens)} tokens`}
+            />
+            <StatCard
+              tone="teal"
+              icon={<Zap className="h-4 w-4" />}
+              label="缓存命中率"
+              value={totals.cacheHitRate !== null ? formatPercent(totals.cacheHitRate) : '—'}
+              values={
+                totals.cacheHitRate !== null
+                  ? stats.series.map((point) => (point.cacheHitRate !== null ? point.cacheHitRate * 100 : 0))
+                  : undefined
+              }
+              sub={
+                totals.cacheMeasuredRequests > 0
+                  ? `命中 ${formatCompact(totals.cachedTokens)} · 写入 ${formatCompact(totals.cacheWriteTokens)} tok`
+                  : '上游上报缓存字段后自动统计'
+              }
             />
             <StatCard
               tone="emerald"
@@ -451,6 +472,11 @@ export default function OverviewPage() {
                           </span>
                           <span>延迟 {formatLatency(item.avgLatencyMs)}</span>
                           <span>{formatCompact(item.tokens)} tokens</span>
+                          {item.cacheHitRate !== null && (
+                            <span className="text-teal-300/85" title={`缓存命中 ${formatNumber(item.cachedTokens)} tokens`}>
+                              缓存命中 {formatPercent(item.cacheHitRate)}（{formatCompact(item.cachedTokens)}）
+                            </span>
+                          )}
                         </div>
                       </div>
                     );
@@ -502,6 +528,7 @@ export default function OverviewPage() {
                           <span className="shrink-0 tabular-nums text-slate-400">
                             {formatLatency(log.latencyMs)}
                             {log.totalTokens !== null ? ` · ${formatNumber(log.totalTokens)} tok` : ''}
+                            {log.cachedTokens !== null ? `（缓存 ${formatCompact(log.cachedTokens)}）` : ''}
                           </span>
                         </div>
                         <div className="mt-0.5 text-[11px] tabular-nums text-slate-600">
@@ -554,6 +581,12 @@ export default function OverviewPage() {
                           </td>
                           <td className="whitespace-nowrap text-right text-xs tabular-nums text-slate-400">
                             {log.totalTokens !== null ? formatNumber(log.totalTokens) : '—'}
+                            {log.cachedTokens !== null && (
+                              <div className="mt-0.5 text-[10.5px] text-teal-300/80">
+                                缓存 {formatCompact(log.cachedTokens)}
+                                {log.cacheHitRate !== null ? ` · ${formatPercent(log.cacheHitRate)}` : ''}
+                              </div>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -591,7 +624,7 @@ export default function OverviewPage() {
               ) : (
                 <>
                   <div className="flex-1 divide-y divide-white/[0.05]">
-                    {providerTpsRows.slice(0, 6).map(({ provider, tps, tpsSamples, avgTtftMs, requests }) => {
+                    {providerTpsRows.slice(0, 6).map(({ provider, tps, tpsSamples, avgTtftMs, requests, cacheHitRate }) => {
                       const cooling = provider.health.cooldownRoutes > 0;
                       const degraded = provider.degradation.degraded;
                       const barWidth = tps !== null && maxTps > 0 ? Math.max(4, (tps / maxTps) * 100) : 0;
@@ -666,6 +699,12 @@ export default function OverviewPage() {
                               <span>TPS 样本 {tpsSamples}</span>
                             ) : (
                               <span>{requests > 0 ? `${requests} 次请求（未返回输出 Token 数）` : `${provider.routeCount} 条线路`}</span>
+                            )}
+                            {cacheHitRate !== null && (
+                              <>
+                                <span className="text-slate-700">·</span>
+                                <span className="text-teal-300/85">缓存命中 {formatPercent(cacheHitRate)}</span>
+                              </>
                             )}
                           </div>
                         </Link>

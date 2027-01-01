@@ -83,6 +83,33 @@ const TPS_SELECT_COLUMNS = `
   AVG(CASE WHEN stream = 1 AND success = 1 AND first_token_ms IS NOT NULL THEN first_token_ms END) AS avg_ttft
 `;
 
+interface CacheAggregateRow {
+  cached_tokens: number;
+  cache_write_tokens: number;
+  cache_prompt_tokens: number;
+  cache_requests: number;
+}
+
+const CACHE_SELECT_COLUMNS = `
+  COALESCE(SUM(COALESCE(cached_tokens, 0)), 0) AS cached_tokens,
+  COALESCE(SUM(COALESCE(cache_write_tokens, 0)), 0) AS cache_write_tokens,
+  COALESCE(SUM(CASE WHEN cached_tokens IS NOT NULL THEN COALESCE(prompt_tokens, 0) ELSE 0 END), 0) AS cache_prompt_tokens,
+  COALESCE(SUM(CASE WHEN cached_tokens IS NOT NULL THEN 1 ELSE 0 END), 0) AS cache_requests
+`;
+
+function cacheSummary(row: Partial<CacheAggregateRow> | null | undefined) {
+  const cachedTokens = row && row.cached_tokens != null ? Number(row.cached_tokens) : 0;
+  const cacheWriteTokens = row && row.cache_write_tokens != null ? Number(row.cache_write_tokens) : 0;
+  const cachePromptTokens = row && row.cache_prompt_tokens != null ? Number(row.cache_prompt_tokens) : 0;
+  const cacheMeasuredRequests = row && row.cache_requests != null ? Number(row.cache_requests) : 0;
+  return {
+    cachedTokens,
+    cacheWriteTokens,
+    cacheHitRate: cachePromptTokens > 0 ? Math.min(1, cachedTokens / cachePromptTokens) : null,
+    cacheMeasuredRequests,
+  };
+}
+
 function tpsSummary(row: TpsAggregateRow | undefined): { tps: number | null; tpsSamples: number; avgTtftMs: number | null } {
   const outputTokens = Number(row?.output_tokens ?? 0);
   const genMs = Number(row?.gen_ms ?? 0);
@@ -322,13 +349,13 @@ function providerHealth(store: Store, health: HealthRegistry, providerId: string
 
 function providerDto(deps: AdminDeps, row: ProviderRow): Record<string, unknown> {
   const degraded = row.degraded_at !== null && row.degraded_at !== undefined;
-  const tps24h = tpsSummary(
-    deps.store.get<TpsAggregateRow>(
-      `SELECT ${TPS_SELECT_COLUMNS} FROM request_logs WHERE provider_id = ? AND created_at >= ?`,
-      row.id,
-      Date.now() - 24 * 3_600_000,
-    ),
+  const provider24hRow = deps.store.get<TpsAggregateRow & CacheAggregateRow>(
+    `SELECT ${TPS_SELECT_COLUMNS}, ${CACHE_SELECT_COLUMNS} FROM request_logs WHERE provider_id = ? AND created_at >= ?`,
+    row.id,
+    Date.now() - 24 * 3_600_000,
   );
+  const tps24h = tpsSummary(provider24hRow);
+  const cache24h = cacheSummary(provider24hRow);
   const intervalMs =
     (row.probe_failures ?? 0) === 0
       ? deps.config.recoveryProbeInitialMs
@@ -348,6 +375,9 @@ function providerDto(deps: AdminDeps, row: ProviderRow): Record<string, unknown>
     tps24h: tps24h.tps,
     tpsSamples24h: tps24h.tpsSamples,
     avgTtftMs24h: tps24h.avgTtftMs,
+    cachedTokens24h: cache24h.cachedTokens,
+    cacheWriteTokens24h: cache24h.cacheWriteTokens,
+    cacheHitRate24h: cache24h.cacheHitRate,
     degradation: {
       degraded,
       kind: degraded ? row.degrade_kind : null,
@@ -471,6 +501,12 @@ function logDto(row: RequestLogRow): Record<string, unknown> {
     promptTokens: row.prompt_tokens,
     completionTokens: row.completion_tokens,
     totalTokens: row.total_tokens,
+    cachedTokens: row.cached_tokens ?? null,
+    cacheWriteTokens: row.cache_write_tokens ?? null,
+    cacheHitRate:
+      row.cached_tokens !== null && row.cached_tokens !== undefined && row.prompt_tokens && row.prompt_tokens > 0
+        ? Math.min(1, row.cached_tokens / row.prompt_tokens)
+        : null,
     stream: Boolean(row.stream),
     attempts: row.attempts,
     error: row.error,
@@ -1435,16 +1471,18 @@ export function createAdminRouter(deps: AdminDeps): Router {
       prompt_tokens: number;
       completion_tokens: number;
       total_tokens: number;
-    }>(
+    } & CacheAggregateRow>(
       `SELECT COUNT(*) AS requests,
               COALESCE(SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END), 0) AS successes,
               AVG(latency_ms) AS avg_latency,
               COALESCE(SUM(COALESCE(prompt_tokens, 0)), 0) AS prompt_tokens,
               COALESCE(SUM(COALESCE(completion_tokens, 0)), 0) AS completion_tokens,
-              COALESCE(SUM(COALESCE(total_tokens, 0)), 0) AS total_tokens
+              COALESCE(SUM(COALESCE(total_tokens, 0)), 0) AS total_tokens,
+              ${CACHE_SELECT_COLUMNS}
          FROM request_logs WHERE created_at >= ?`,
       start,
-    ) ?? { requests: 0, successes: 0, avg_latency: null, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+    ) ?? { requests: 0, successes: 0, avg_latency: null, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, cache_prompt_tokens: 0, cache_requests: 0 };
+    const totalsCache = cacheSummary(totalsRow);
     const requests = Number(totalsRow.requests);
     const successes = Number(totalsRow.successes);
     const errors = requests - successes;
@@ -1456,13 +1494,17 @@ export function createAdminRouter(deps: AdminDeps): Router {
       errors: number;
       avg_latency: number | null;
       tokens: number;
+      cached_tokens: number;
+      cache_prompt_tokens: number;
     }>(
       `SELECT CAST(created_at / ? AS INTEGER) AS bucket,
               COUNT(*) AS requests,
               COALESCE(SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END), 0) AS successes,
               COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0) AS errors,
               AVG(latency_ms) AS avg_latency,
-              COALESCE(SUM(COALESCE(total_tokens, 0)), 0) AS tokens
+              COALESCE(SUM(COALESCE(total_tokens, 0)), 0) AS tokens,
+              COALESCE(SUM(COALESCE(cached_tokens, 0)), 0) AS cached_tokens,
+              COALESCE(SUM(CASE WHEN cached_tokens IS NOT NULL THEN COALESCE(prompt_tokens, 0) ELSE 0 END), 0) AS cache_prompt_tokens
          FROM request_logs
         WHERE created_at >= ?
         GROUP BY bucket
@@ -1481,6 +1523,8 @@ export function createAdminRouter(deps: AdminDeps): Router {
         errors: row ? Number(row.errors) : 0,
         avgLatencyMs: row && row.avg_latency !== null ? round1(Number(row.avg_latency)) : 0,
         tokens: row ? Number(row.tokens) : 0,
+        cachedTokens: row ? Number(row.cached_tokens) : 0,
+        cacheHitRate: row && Number(row.cache_prompt_tokens) > 0 ? Math.min(1, Number(row.cached_tokens) / Number(row.cache_prompt_tokens)) : null,
       };
     });
 
@@ -1490,11 +1534,12 @@ export function createAdminRouter(deps: AdminDeps): Router {
       errors: number;
       avg_latency: number | null;
       tokens: number;
-    }>(
+    } & CacheAggregateRow>(
       `SELECT model, COUNT(*) AS requests,
               COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0) AS errors,
               AVG(latency_ms) AS avg_latency,
-              COALESCE(SUM(COALESCE(total_tokens, 0)), 0) AS tokens
+              COALESCE(SUM(COALESCE(total_tokens, 0)), 0) AS tokens,
+              ${CACHE_SELECT_COLUMNS}
          FROM request_logs WHERE created_at >= ?
         GROUP BY model ORDER BY requests DESC, model ASC LIMIT 8`,
       start,
@@ -1508,13 +1553,14 @@ export function createAdminRouter(deps: AdminDeps): Router {
         errors: number;
         avg_latency: number | null;
         tokens: number;
-      } & TpsAggregateRow
+      } & TpsAggregateRow & CacheAggregateRow
     >(
       `SELECT provider_id, provider_name, COUNT(*) AS requests,
               COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0) AS errors,
               AVG(latency_ms) AS avg_latency,
               COALESCE(SUM(COALESCE(total_tokens, 0)), 0) AS tokens,
-              ${TPS_SELECT_COLUMNS}
+              ${TPS_SELECT_COLUMNS},
+              ${CACHE_SELECT_COLUMNS}
          FROM request_logs WHERE created_at >= ? AND provider_id IS NOT NULL
         GROUP BY provider_id, provider_name ORDER BY requests DESC LIMIT 200`,
       start,
@@ -1547,6 +1593,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
         promptTokens: Number(totalsRow.prompt_tokens),
         completionTokens: Number(totalsRow.completion_tokens),
         totalTokens: Number(totalsRow.total_tokens),
+        ...totalsCache,
       },
       series,
       models: modelRows.map((row) => ({
@@ -1556,6 +1603,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
         successRate: Number(row.requests) > 0 ? (Number(row.requests) - Number(row.errors)) / Number(row.requests) : null,
         avgLatencyMs: row.avg_latency !== null ? round1(Number(row.avg_latency)) : 0,
         tokens: Number(row.tokens),
+        ...cacheSummary(row),
       })),
       providers: providerRows.map((row) => ({
         providerId: row.provider_id,
@@ -1568,6 +1616,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
         tps: tpsSummary(row).tps,
         tpsSamples: tpsSummary(row).tpsSamples,
         avgTtftMs: tpsSummary(row).avgTtftMs,
+        ...cacheSummary(row),
       })),
       counts: {
         providers: Number(providerCounts.total),

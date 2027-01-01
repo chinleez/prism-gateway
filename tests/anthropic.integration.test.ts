@@ -223,10 +223,15 @@ describe('Anthropic native provider integration', () => {
     expect(chunks.find((c: any) => c.choices[0]?.finish_reason)?.choices[0].finish_reason).toBe('stop');
     const usageChunk = chunks.find((c: any) => c.usage);
     expect(usageChunk.choices).toEqual([]);
-    expect(usageChunk.usage).toEqual({ prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 });
+    expect(usageChunk.usage).toEqual({
+      prompt_tokens: 12,
+      completion_tokens: 5,
+      total_tokens: 17,
+      prompt_tokens_details: { cached_tokens: 2, cache_write_tokens: 0 },
+    });
 
     const log = (await app.admin('GET', '/logs?limit=1')).data.items[0];
-    expect(log).toMatchObject({ providerName: 'Claude Official', statusCode: 200, success: true, stream: true, totalTokens: 17, promptTokens: 12, completionTokens: 5 });
+    expect(log).toMatchObject({ providerName: 'Claude Official', statusCode: 200, success: true, stream: true, totalTokens: 17, promptTokens: 12, completionTokens: 5, cachedTokens: 2 });
   });
 
   it('fails over from an overloaded Anthropic route to an OpenAI-compatible route', async () => {

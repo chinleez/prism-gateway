@@ -469,6 +469,8 @@ export interface LogInput {
   upstreamLatencyMs: number | null;
   firstTokenMs: number | null;
   usage: Usage | null;
+  cachedTokens?: number | null;
+  cacheWriteTokens?: number | null;
   streamed: boolean;
   attempts: number;
   error: string | null;
@@ -498,6 +500,8 @@ export function writeLog(deps: GatewayDeps, input: LogInput): void {
       prompt_tokens: input.usage ? input.usage.prompt_tokens : null,
       completion_tokens: input.usage ? input.usage.completion_tokens : null,
       total_tokens: input.usage ? input.usage.total_tokens : null,
+      cached_tokens: input.cachedTokens ?? null,
+      cache_write_tokens: input.cacheWriteTokens ?? null,
       stream: input.streamed ? 1 : 0,
       attempts: input.attempts,
       error: input.error ? truncate(redactSecrets(input.error), 600) : null,
@@ -531,6 +535,8 @@ export function logUnroutedFailure(
     upstreamLatencyMs: null,
     firstTokenMs: null,
     usage: null,
+    cachedTokens: null,
+    cacheWriteTokens: null,
     streamed: false,
     attempts: 0,
     error,
@@ -664,6 +670,8 @@ export async function dispatchRequest(
           upstreamLatencyMs: result.upstreamLatencyMs,
           firstTokenMs: result.firstTokenMs,
           usage: result.usage,
+          cachedTokens: result.usage?.cached_tokens ?? null,
+          cacheWriteTokens: result.usage?.cache_write_tokens ?? null,
           streamed: result.streamed,
           attempts,
           error: result.streamError ?? (aborted ? '客户端提前断开连接' : null),
@@ -681,6 +689,8 @@ export async function dispatchRequest(
           upstreamLatencyMs: null,
           firstTokenMs: null,
           usage: null,
+          cachedTokens: null,
+          cacheWriteTokens: null,
           streamed: false,
           attempts,
           error: '客户端提前断开连接',
@@ -699,6 +709,8 @@ export async function dispatchRequest(
           upstreamLatencyMs: null,
           firstTokenMs: null,
           usage: null,
+          cachedTokens: null,
+          cacheWriteTokens: null,
           streamed: false,
           attempts,
           error: `HTTP ${result.status}：${result.info.message}`,
@@ -734,6 +746,8 @@ export async function dispatchRequest(
       upstreamLatencyMs: null,
       firstTokenMs: null,
       usage: null,
+      cachedTokens: null,
+      cacheWriteTokens: null,
       streamed: false,
       attempts,
       error: '客户端提前断开连接',
@@ -759,6 +773,8 @@ export async function dispatchRequest(
       upstreamLatencyMs: null,
       firstTokenMs: null,
       usage: null,
+      cachedTokens: null,
+      cacheWriteTokens: null,
       streamed: false,
       attempts,
       error: `HTTP ${lastResult.status}：${lastResult.info.message}`,
@@ -793,6 +809,8 @@ export async function dispatchRequest(
     upstreamLatencyMs: null,
     firstTokenMs: null,
     usage: null,
+    cachedTokens: null,
+    cacheWriteTokens: null,
     streamed: false,
     attempts,
     error: attempts > 1 ? `已尝试 ${attempts} 条线路；最后错误：${reason}` : reason,

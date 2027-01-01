@@ -2,6 +2,10 @@ export interface Usage {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+  /** Cache-hit input tokens when reported by upstream (absent when upstream omits cache info). */
+  cached_tokens?: number;
+  /** Cache write / creation input tokens when reported. */
+  cache_write_tokens?: number;
 }
 
 export interface SseEvent {
@@ -19,10 +23,25 @@ export function extractOpenAIUsage(json: unknown): Usage | null {
   const usage = (json as Record<string, unknown>).usage;
   if (!usage || typeof usage !== 'object') return null;
   const u = usage as Record<string, unknown>;
-  const prompt = toCount(u.prompt_tokens);
+  const details = u.prompt_tokens_details && typeof u.prompt_tokens_details === 'object'
+    ? (u.prompt_tokens_details as Record<string, unknown>)
+    : undefined;
+  const cachedRaw = details?.cached_tokens ?? u.cached_tokens ?? u.prompt_cache_hit_tokens;
+  const missRaw = u.prompt_cache_miss_tokens;
+  const hasMiss = typeof missRaw === 'number' && Number.isFinite(missRaw);
+  const promptBase = toCount(u.prompt_tokens);
+  const prompt = promptBase > 0 ? promptBase : (typeof cachedRaw === 'number' ? toCount(cachedRaw) + (hasMiss ? toCount(missRaw) : 0) : promptBase);
   const completion = toCount(u.completion_tokens);
   const total = toCount(u.total_tokens) || prompt + completion;
-  return { prompt_tokens: prompt, completion_tokens: completion, total_tokens: total };
+  const out: Usage = { prompt_tokens: prompt, completion_tokens: completion, total_tokens: total };
+  if (typeof cachedRaw === 'number' && Number.isFinite(cachedRaw)) {
+    out.cached_tokens = Math.max(0, Math.round(cachedRaw));
+  }
+  const writeRaw = details?.cache_write_tokens ?? u.cache_creation_input_tokens ?? u.prompt_cache_write_tokens;
+  if (typeof writeRaw === 'number' && Number.isFinite(writeRaw)) {
+    out.cache_write_tokens = Math.max(0, Math.round(writeRaw));
+  }
+  return out;
 }
 
 export function sseData(data: unknown): string {

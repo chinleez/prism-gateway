@@ -97,6 +97,9 @@ export interface Provider {
   tps24h: number | null;
   tpsSamples24h: number;
   avgTtftMs24h: number | null;
+  cachedTokens24h: number;
+  cacheWriteTokens24h: number;
+  cacheHitRate24h: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -191,6 +194,9 @@ export interface RequestLog {
   promptTokens: number | null;
   completionTokens: number | null;
   totalTokens: number | null;
+  cachedTokens: number | null;
+  cacheWriteTokens: number | null;
+  cacheHitRate: number | null;
   stream: boolean;
   attempts: number;
   error: string | null;
@@ -203,7 +209,14 @@ export interface LogPage {
   nextCursor: string | null;
 }
 
-export interface StatsTotals {
+export interface CacheStatsFields {
+  cachedTokens: number;
+  cacheWriteTokens: number;
+  cacheHitRate: number | null;
+  cacheMeasuredRequests: number;
+}
+
+export interface StatsTotals extends CacheStatsFields {
   requests: number;
   successes: number;
   errors: number;
@@ -221,9 +234,11 @@ export interface StatsPoint {
   errors: number;
   avgLatencyMs: number;
   tokens: number;
+  cachedTokens: number;
+  cacheHitRate: number | null;
 }
 
-export interface StatsModel {
+export interface StatsModel extends CacheStatsFields {
   model: string;
   requests: number;
   errors: number;
@@ -232,7 +247,7 @@ export interface StatsModel {
   tokens: number;
 }
 
-export interface StatsProvider {
+export interface StatsProvider extends CacheStatsFields {
   providerId: string | null;
   providerName: string | null;
   requests: number;

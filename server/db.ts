@@ -93,6 +93,8 @@ export interface RequestLogRow {
   prompt_tokens: number | null;
   completion_tokens: number | null;
   total_tokens: number | null;
+  cached_tokens: number | null;
+  cache_write_tokens: number | null;
   stream: number;
   attempts: number;
   error: string | null;
@@ -198,6 +200,8 @@ CREATE TABLE IF NOT EXISTS request_logs (
   prompt_tokens INTEGER,
   completion_tokens INTEGER,
   total_tokens INTEGER,
+  cached_tokens INTEGER,
+  cache_write_tokens INTEGER,
   stream INTEGER NOT NULL DEFAULT 0,
   attempts INTEGER NOT NULL DEFAULT 1,
   error TEXT,
@@ -256,6 +260,8 @@ export class Store {
     ensureColumns('request_logs', [
       ['upstream_latency_ms', 'INTEGER'],
       ['first_token_ms', 'INTEGER'],
+      ['cached_tokens', 'INTEGER'],
+      ['cache_write_tokens', 'INTEGER'],
     ]);
     // Backfill historical rows so non-stream TPS can still be computed from recorded latency.
     this.db.exec('UPDATE request_logs SET upstream_latency_ms = latency_ms WHERE upstream_latency_ms IS NULL');
@@ -312,9 +318,9 @@ export class Store {
       `INSERT INTO request_logs (
         request_id, created_at, model, endpoint, provider_id, provider_name, route_id, upstream_model,
         status_code, success, latency_ms, upstream_latency_ms, first_token_ms,
-        prompt_tokens, completion_tokens, total_tokens,
+        prompt_tokens, completion_tokens, total_tokens, cached_tokens, cache_write_tokens,
         stream, attempts, error, api_key_id, api_key_name
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       entry.request_id,
       entry.created_at,
       entry.model,
@@ -331,6 +337,8 @@ export class Store {
       entry.prompt_tokens,
       entry.completion_tokens,
       entry.total_tokens,
+      entry.cached_tokens ?? null,
+      entry.cache_write_tokens ?? null,
       entry.stream,
       entry.attempts,
       entry.error,

@@ -249,12 +249,38 @@ function usageFromAnthropic(usage: unknown, previous?: Usage): Usage {
 
   const input = count(u.input_tokens);
   const output = count(u.output_tokens);
-  const cacheCreate = count(u.cache_creation_input_tokens) ?? 0;
-  const cacheRead = count(u.cache_read_input_tokens) ?? 0;
+  const cacheReadRaw = count(u.cache_read_input_tokens);
+  const cacheCreateRaw = count(u.cache_creation_input_tokens);
+  const cacheCreate = cacheCreateRaw ?? 0;
+  const cacheRead = cacheReadRaw ?? 0;
 
   const prompt = input !== null ? input + cacheCreate + cacheRead : previous?.prompt_tokens ?? 0;
   const completion = output !== null ? output : previous?.completion_tokens ?? 0;
-  return { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion };
+  const result: Usage = { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion };
+
+  // Only attach cache fields when upstream reported cache usage (or earlier stream event had it).
+  if (cacheReadRaw !== null || cacheCreateRaw !== null || previous?.cached_tokens !== undefined) {
+    result.cached_tokens = cacheReadRaw !== null || cacheCreateRaw !== null ? cacheRead : previous?.cached_tokens ?? 0;
+    result.cache_write_tokens =
+      cacheReadRaw !== null || cacheCreateRaw !== null
+        ? cacheCreate
+        : previous?.cache_write_tokens ?? 0;
+  }
+  return result;
+}
+
+/** Converts internal Usage to client-facing OpenAI usage (keeps standard prompt_tokens_details when cached known). */
+export function toOpenAIUsage(u: Usage | null): Record<string, unknown> | null {
+  if (!u) return null;
+  const base: Record<string, unknown> = {
+    prompt_tokens: u.prompt_tokens,
+    completion_tokens: u.completion_tokens,
+    total_tokens: u.total_tokens,
+  };
+  if (u.cached_tokens !== undefined) {
+    base.prompt_tokens_details = { cached_tokens: u.cached_tokens, ...(u.cache_write_tokens !== undefined ? { cache_write_tokens: u.cache_write_tokens } : {}) };
+  }
+  return base;
 }
 
 /** Converts a non-streaming Anthropic Messages response into an OpenAI Chat Completion. */
@@ -298,7 +324,7 @@ export function anthropicResponseToOpenAI(resp: unknown, fallbackModel: string):
         finish_reason: mapStopReason(resp.stop_reason),
       },
     ],
-    usage: usageFromAnthropic(resp.usage),
+    usage: toOpenAIUsage(usageFromAnthropic(resp.usage)),
   };
 }
 
@@ -418,7 +444,7 @@ export async function* anthropicStreamToOpenAI(
           created: state.created,
           model: state.model,
           choices: [],
-          usage: state.usage,
+          usage: toOpenAIUsage(state.usage),
         });
       }
       yield sseData('[DONE]');

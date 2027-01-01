@@ -176,7 +176,12 @@ describe('anthropicResponseToOpenAI', () => {
     expect(result.model).toBe('claude-sonnet-4-5');
     expect(result.choices[0].message).toEqual({ role: 'assistant', content: 'Hello!' });
     expect(result.choices[0].finish_reason).toBe('stop');
-    expect(result.usage).toEqual({ prompt_tokens: 15, completion_tokens: 5, total_tokens: 20 });
+    expect(result.usage).toEqual({
+      prompt_tokens: 15,
+      completion_tokens: 5,
+      total_tokens: 20,
+      prompt_tokens_details: { cached_tokens: 2, cache_write_tokens: 3 },
+    });
   });
 
   it('converts tool_use blocks into OpenAI tool_calls', () => {
@@ -251,7 +256,7 @@ describe('anthropicStreamToOpenAI', () => {
 
     expect(chunks[chunks.length - 1]).toBe(sseData('[DONE]'));
     expect(state.finished).toBe(true);
-    expect(state.usage).toEqual({ prompt_tokens: 10, completion_tokens: 7, total_tokens: 17 });
+    expect(state.usage).toEqual({ prompt_tokens: 10, completion_tokens: 7, total_tokens: 17, cached_tokens: 1, cache_write_tokens: 0 });
     expect(state.id).toBe('msg_stream');
 
     const parsed = chunks
@@ -277,7 +282,12 @@ describe('anthropicStreamToOpenAI', () => {
     expect(finish.choices[0].finish_reason).toBe('tool_calls');
     const usageChunk = parsed.find((chunk) => chunk.usage);
     expect(usageChunk.choices).toEqual([]);
-    expect(usageChunk.usage).toEqual({ prompt_tokens: 10, completion_tokens: 7, total_tokens: 17 });
+    expect(usageChunk.usage).toEqual({
+      prompt_tokens: 10,
+      completion_tokens: 7,
+      total_tokens: 17,
+      prompt_tokens_details: { cached_tokens: 1, cache_write_tokens: 0 },
+    });
   });
 
   it('throws when the upstream stream ends abruptly or reports an error event', async () => {

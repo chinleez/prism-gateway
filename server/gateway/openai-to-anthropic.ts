@@ -44,7 +44,12 @@ export function extractAnthropicUsage(json: unknown): Usage | null {
     num(u.input_tokens) + num(u.cache_creation_input_tokens) + num(u.cache_read_input_tokens);
   const output = num(u.output_tokens);
   if (input === 0 && output === 0 && u.input_tokens === undefined && u.output_tokens === undefined) return null;
-  return { prompt_tokens: input, completion_tokens: output, total_tokens: input + output };
+  const out: Usage = { prompt_tokens: input, completion_tokens: output, total_tokens: input + output };
+  if (u.cache_read_input_tokens !== undefined || u.cache_creation_input_tokens !== undefined) {
+    out.cached_tokens = num(u.cache_read_input_tokens);
+    out.cache_write_tokens = num(u.cache_creation_input_tokens);
+  }
+  return out;
 }
 
 /** Incremental usage tracker for byte-passthrough Anthropic SSE streams. */
@@ -56,6 +61,9 @@ export function createAnthropicUsageTracker(): {
   let buffer = '';
   let inputTokens = 0;
   let outputTokens = 0;
+  let cachedTokens = 0;
+  let cacheWriteTokens = 0;
+  let hasCacheInfo = false;
   let sawAny = false;
 
   const handleLine = (line: string) => {
@@ -81,6 +89,12 @@ export function createAnthropicUsageTracker(): {
           (typeof u.cache_read_input_tokens === 'number' ? Math.round(u.cache_read_input_tokens) : 0);
       }
       if (typeof u.output_tokens === 'number') outputTokens = Math.max(outputTokens, Math.round(u.output_tokens));
+      if (u.cache_read_input_tokens !== undefined || u.cache_creation_input_tokens !== undefined) {
+        hasCacheInfo = true;
+        cachedTokens = typeof u.cache_read_input_tokens === 'number' ? Math.round(u.cache_read_input_tokens) : cachedTokens;
+        cacheWriteTokens =
+          typeof u.cache_creation_input_tokens === 'number' ? Math.round(u.cache_creation_input_tokens) : cacheWriteTokens;
+      }
       sawAny = true;
     } catch {
       // ignore malformed lines
@@ -98,11 +112,16 @@ export function createAnthropicUsageTracker(): {
       if (buffer) handleLine(buffer);
       buffer = '';
       if (!sawAny) return null;
-      return {
+      const out: Usage = {
         prompt_tokens: inputTokens,
         completion_tokens: outputTokens,
         total_tokens: inputTokens + outputTokens,
       };
+      if (hasCacheInfo) {
+        out.cached_tokens = cachedTokens;
+        out.cache_write_tokens = cacheWriteTokens;
+      }
+      return out;
     },
   };
 }
@@ -334,8 +353,10 @@ export function openAIResponseToAnthropic(json: unknown, model: string): Json {
     stop_reason: stopReason,
     stop_sequence: null,
     usage: {
-      input_tokens: usage?.prompt_tokens ?? 0,
+      input_tokens: usage ? Math.max(0, usage.prompt_tokens - (usage.cached_tokens ?? 0)) : 0,
       output_tokens: usage?.completion_tokens ?? 0,
+      ...(usage?.cached_tokens !== undefined ? { cache_read_input_tokens: usage.cached_tokens } : {}),
+      ...(usage?.cache_write_tokens !== undefined ? { cache_creation_input_tokens: usage.cache_write_tokens } : {}),
     },
   };
 }
@@ -364,6 +385,8 @@ export async function* openAIStreamToAnthropic(
   let stopReason: string | null = null;
   let protoInput = 0;
   let protoOutput = 0;
+  let cachedProto = 0;
+  let hasCacheProto = false;
   let outputChars = 0;
 
   const startMessage = (): string[] => {
@@ -415,7 +438,8 @@ export async function* openAIStreamToAnthropic(
     const out = [...closeOpenBlock()];
     const effectiveStop = stopReason ?? (sawTool ? 'tool_use' : 'end_turn');
     const outputTokens = protoOutput > 0 ? protoOutput : Math.max(1, Math.ceil(outputChars / 3));
-    const usageObj: Json = { input_tokens: protoInput, output_tokens: outputTokens };
+    const usageObj: Json = { input_tokens: Math.max(0, protoInput - cachedProto), output_tokens: outputTokens };
+    if (hasCacheProto) usageObj.cache_read_input_tokens = cachedProto;
     out.push(
       anthropicEvent('message_delta', {
         type: 'message_delta',
@@ -456,6 +480,8 @@ export async function* openAIStreamToAnthropic(
       const c = typeof u.completion_tokens === 'number' ? Math.round(u.completion_tokens) : 0;
       if (p > 0) protoInput = p;
       if (c > 0 || u.completion_tokens === 0) protoOutput = c;
+      const cachedVal = u.prompt_tokens_details && typeof u.prompt_tokens_details === 'object' ? (u.prompt_tokens_details as Record<string, unknown>).cached_tokens : undefined;
+      if (typeof cachedVal === 'number') { hasCacheProto = true; cachedProto = Math.round(cachedVal); }
       state.usage = extractOpenAIUsage(chunk) ?? { prompt_tokens: protoInput, completion_tokens: protoOutput, total_tokens: protoInput + protoOutput };
     }
 
