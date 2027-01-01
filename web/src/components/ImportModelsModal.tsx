@@ -395,7 +395,7 @@ export default function ImportModelsModal({ provider, onClose, onDone, onGoToMod
                       disabled={meta.disabled || importing}
                       onChange={() => toggleOne(id)}
                     />
-                    <span className="min-w-0 flex-1 break-all font-mono text-[11.5px] text-slate-200">{id}</span>
+                    <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-slate-200" title={id}>{id}</span>
                     <span className={cn('badge shrink-0', meta.badgeTone)}>{meta.badge}</span>
                   </label>
                 );
