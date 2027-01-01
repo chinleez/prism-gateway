@@ -152,7 +152,7 @@ describe('Anthropic /v1/messages endpoint', () => {
     expect(res.json.role).toBe('assistant');
     expect(res.json.id).toMatch(/^msg_/);
     expect(res.json.content).toEqual([
-      { type: 'thinking', thinking: '让我想一下天气' },
+      { type: 'thinking', thinking: '让我想一下天气', signature: '' },
       { type: 'text', text: '好的，我来查一下天气。' },
       { type: 'tool_use', id: 'call_abc', name: 'get_weather', input: { city: '北京' } },
     ]);
