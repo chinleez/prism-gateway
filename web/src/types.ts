@@ -100,6 +100,13 @@ export interface Provider {
   updatedAt: string;
 }
 
+export interface ImportModelsResult {
+  imported: Array<{ model: string; upstreamModel: string; mode: 'created' | 'appended' }>;
+  skipped: Array<{ model: string; reason: string }>;
+  failed: Array<{ model: string; message: string }>;
+  counts: { imported: number; created: number; appended: number; skipped: number; failed: number };
+}
+
 export interface ProviderTestResult {
   ok: boolean;
   httpStatus: number | null;

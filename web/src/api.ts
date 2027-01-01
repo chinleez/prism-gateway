@@ -3,6 +3,7 @@ import type {
   ApiKeyItem,
   CreatedApiKey,
   KeyInput,
+  ImportModelsResult,
   LogPage,
   Model,
   ModelInput,
@@ -11,6 +12,7 @@ import type {
   ProviderProbeResult,
   ProviderTestResult,
   RequestLog,
+  RoutingStrategy,
   Route,
   RouteInput,
   Stats,
@@ -153,6 +155,17 @@ export const adminApi = {
     request<Provider>(`/providers/${encodeURIComponent(id)}/degrade`, { method: 'POST' }),
   remoteModels: (id: string, signal?: AbortSignal) =>
     request<{ models: string[] }>(`/providers/${encodeURIComponent(id)}/remote-models`, { signal }),
+  importModels: (
+    providerId: string,
+    payload: {
+      upstreamModels: string[];
+      attachToExisting?: boolean;
+      modelStrategy?: RoutingStrategy;
+      priority?: number;
+      weight?: number;
+      namePrefix?: string;
+    },
+  ) => request<ImportModelsResult>(`/providers/${encodeURIComponent(providerId)}/import-models`, { method: 'POST', body: payload }),
 
   // Models & routes
   listModels: (signal?: AbortSignal) => request<Model[]>('/models', { signal }),

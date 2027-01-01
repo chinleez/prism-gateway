@@ -215,6 +215,18 @@ const createRouteSchema = z.object({
   enabled: z.boolean().default(true),
 });
 
+const importModelsSchema = z.object({
+  upstreamModels: z
+    .array(z.string().trim().min(1, '上游模型名不能为空').max(200, '上游模型名过长'), { error: 'upstreamModels 必须是字符串数组' })
+    .min(1, '请至少选择一个模型')
+    .max(500, '单次最多导入 500 个模型'),
+  attachToExisting: z.boolean().default(true),
+  modelStrategy: strategySchema.default('priority'),
+  priority: z.number({ error: '优先级必须是数字' }).int('优先级必须是整数').min(1, '优先级最小为 1').max(9999, '优先级最大为 9999').default(1),
+  weight: z.number({ error: '权重必须是数字' }).int('权重必须是整数').min(1, '权重最小为 1').max(1000, '权重最大为 1000').default(1),
+  namePrefix: z.string().trim().max(40, '名称前缀最多 40 个字符').default(''),
+});
+
 const updateRouteSchema = z.object({
   providerId: z.string().min(1, '请选择供应商').optional(),
   upstreamModel: z.string().trim().min(1, '请输入上游模型名').max(200, '上游模型名最多 200 个字符').optional(),
@@ -828,6 +840,99 @@ export function createAdminRouter(deps: AdminDeps): Router {
       if (error instanceof HttpError) throw error;
       throw new HttpError(502, `获取上游模型列表失败：${truncate(redactSecrets(describeFetchFailure(error)), 200)}`, 'upstream_error');
     }
+  });
+
+  router.post('/providers/:id/import-models', (req, res) => {
+    const provider = getProviderOrThrow(req.params.id);
+    const input = parseBody(importModelsSchema, req.body);
+
+    const imported: Array<{ model: string; upstreamModel: string; mode: 'created' | 'appended' }> = [];
+    const skipped: Array<{ model: string; reason: string }> = [];
+    const failed: Array<{ model: string; message: string }> = [];
+    const uniqueUpstream = [...new Set(input.upstreamModels.map((m) => m.trim()).filter(Boolean))];
+
+    for (const upstreamModel of uniqueUpstream) {
+      const publicName = `${input.namePrefix}${upstreamModel}`.trim();
+      try {
+        if (!publicName || publicName.length > 100 || !MODEL_NAME_RE.test(publicName)) {
+          failed.push({ model: upstreamModel, message: `模型名「${publicName}」含不支持的字符（仅支持字母数字及 . _ : / @ -）` });
+          continue;
+        }
+        store.db.exec('BEGIN');
+        try {
+          const existingModel = store.get<ModelRow>('SELECT * FROM models WHERE name = ?', publicName);
+          let modelId: string;
+          let mode: 'created' | 'appended' = 'appended';
+          const now = Date.now();
+
+          if (existingModel) {
+            if (!input.attachToExisting) {
+              store.db.exec('ROLLBACK');
+              skipped.push({ model: publicName, reason: '同名对外模型已存在（当前设置为跳过）' });
+              continue;
+            }
+            modelId = existingModel.id;
+          } else {
+            modelId = randomUUID();
+            store.run(
+              `INSERT INTO models (id, name, display_name, description, routing_strategy, enabled, created_at, updated_at)
+               VALUES (?, ?, NULL, NULL, ?, 1, ?, ?)`,
+              modelId,
+              publicName,
+              input.modelStrategy,
+              now,
+              now,
+            );
+            mode = 'created';
+          }
+
+          const dupRoute = store.get<{ id: string }>(
+            'SELECT id FROM routes WHERE model_id = ? AND provider_id = ? AND upstream_model = ?',
+            modelId,
+            provider.id,
+            upstreamModel,
+          );
+          if (dupRoute) {
+            store.db.exec('ROLLBACK');
+            skipped.push({ model: publicName, reason: '该供应商下此线路已存在' });
+            continue;
+          }
+
+          store.run(
+            `INSERT INTO routes (id, model_id, provider_id, upstream_model, priority, weight, enabled, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+            randomUUID(),
+            modelId,
+            provider.id,
+            upstreamModel,
+            input.priority,
+            input.weight,
+            now,
+            now,
+          );
+          store.db.exec('COMMIT');
+          imported.push({ model: publicName, upstreamModel, mode });
+        } catch (innerErr) {
+          store.db.exec('ROLLBACK');
+          throw innerErr;
+        }
+      } catch (error) {
+        failed.push({ model: upstreamModel, message: errorMessage(error) });
+      }
+    }
+
+    res.json({
+      imported,
+      skipped,
+      failed,
+      counts: {
+        imported: imported.length,
+        created: imported.filter((i) => i.mode === 'created').length,
+        appended: imported.filter((i) => i.mode === 'appended').length,
+        skipped: skipped.length,
+        failed: failed.length,
+      },
+    });
   });
 
   // -------------------------------------------------------------------------

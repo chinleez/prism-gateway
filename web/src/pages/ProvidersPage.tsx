@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   CheckCircle2,
+  Download,
   FlaskConical,
   PauseCircle,
   PlayCircle,
@@ -14,6 +16,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { adminApi, getErrorMessage, getFieldErrors } from '../api';
+import ImportModelsModal from '../components/ImportModelsModal';
 import { useToast } from '../components/Toast';
 import {
   ConfirmDialog,
@@ -95,7 +98,7 @@ function ProviderFormModal({
   open: boolean;
   provider: Provider | null;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (provider: Provider, openImport: boolean) => void;
 }) {
   const { toast } = useToast();
   const [name, setName] = useState('');
@@ -129,8 +132,7 @@ function ProviderFormModal({
 
   const editing = Boolean(provider);
 
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const submit = async (openImport: boolean) => {
     if (busy) return;
     const errors: Record<string, string> = {};
     const trimmedName = name.trim();
@@ -178,11 +180,10 @@ function ProviderFormModal({
         else if (headersText.trim()) payload.extraHeaders = extraHeaders ?? {};
       }
 
-      if (editing && provider) await adminApi.updateProvider(provider.id, payload);
-      else await adminApi.createProvider(payload);
+      const saved = editing && provider ? await adminApi.updateProvider(provider.id, payload) : await adminApi.createProvider(payload);
 
       toast(editing ? `供应商「${trimmedName}」已更新` : `供应商「${trimmedName}」已创建`, 'success');
-      onSaved();
+      onSaved(saved, openImport);
     } catch (error) {
       setFieldErrors(getFieldErrors(error));
       setFormError(getErrorMessage(error));
@@ -211,14 +212,33 @@ function ProviderFormModal({
           <button type="button" className="btn btn-secondary" onClick={onClose} disabled={busy}>
             取消
           </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => void submit(false)}
+            disabled={busy}
+            title="只保存供应商，稍后手动配置模型"
+          >
+            {busy && <Spinner className="h-3.5 w-3.5" />}
+            仅保存
+          </button>
           <button type="submit" form="provider-form" className="btn btn-primary" disabled={busy}>
             {busy && <Spinner className="h-3.5 w-3.5" />}
-            {editing ? '保存修改' : '添加供应商'}
+            <Download className="h-3.5 w-3.5" />
+            {editing ? '保存并拉取模型' : '添加并拉取模型'}
           </button>
         </>
       }
     >
-      <form id="provider-form" onSubmit={(event) => void submit(event)} className="space-y-4" noValidate>
+      <form
+        id="provider-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit(true);
+        }}
+        className="space-y-4"
+        noValidate
+      >
         {formError && (
           <div className="rounded-xl border border-rose-400/25 bg-rose-500/[0.08] px-3.5 py-2.5 text-xs leading-relaxed text-rose-200">
             {formError}
@@ -415,6 +435,8 @@ interface TestState {
 
 export default function ProvidersPage() {
   const { toast } = useToast();
+  const navigate = useNavigate();
+  const [importProvider, setImportProvider] = useState<Provider | null>(null);
   const [providers, setProviders] = useState<Provider[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -815,6 +837,15 @@ export default function ProvidersPage() {
                       {test?.loading ? <Spinner className="h-3.5 w-3.5" /> : <FlaskConical className="h-3.5 w-3.5" />}
                       {test?.loading ? '测试中…' : '测试连接'}
                     </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setImportProvider(provider)}
+                      title="从该供应商拉取模型列表，多选后批量创建模型与线路"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      导入模型
+                    </button>
                     {degraded ? (
                       <>
                         <button
@@ -890,9 +921,22 @@ export default function ProvidersPage() {
         open={modal.open}
         provider={modal.provider}
         onClose={() => setModal({ open: false, provider: null })}
-        onSaved={() => {
+        onSaved={(saved, shouldImport) => {
           setModal({ open: false, provider: null });
           void load(true);
+          if (shouldImport) setImportProvider(saved);
+        }}
+      />
+
+      <ImportModelsModal
+        provider={importProvider}
+        onClose={() => setImportProvider(null)}
+        onDone={() => {
+          void load(true);
+        }}
+        onGoToModels={() => {
+          setImportProvider(null);
+          navigate('/models');
         }}
       />
 
