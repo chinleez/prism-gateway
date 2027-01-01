@@ -252,7 +252,7 @@ export default function OverviewPage() {
   useEffect(() => {
     const id = window.setInterval(() => {
       if (document.visibilityState === 'visible' && loadedRef.current) void loadData('auto', range);
-    }, 15_000);
+    }, 5_000);
     return () => window.clearInterval(id);
   }, [range, loadData]);
 
