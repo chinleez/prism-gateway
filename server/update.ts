@@ -518,6 +518,14 @@ export class UpdateManager {
     if (!cap.canPull) {
       throw new HttpError(400, cap.reason ?? '当前环境不支持自动拉取更新。', 'not_git_repo');
     }
+    const hasPrebuiltScript = fs.existsSync(path.join(this.rootDir, 'scripts', 'apply-prebuilt.mjs'));
+    if (local.dirty && (!hasPrebuiltScript || !fs.existsSync(path.join(this.rootDir, 'dist', 'build-info.json')))) {
+      throw new HttpError(
+        409,
+        '检测到本地源码有未提交的修改。为避免覆盖你的改动，自动拉取已取消；请先在终端处理后再试（或手动运行 npm run update）。',
+        'dirty_working_tree',
+      );
+    }
 
     this.job = {
       state: 'running',

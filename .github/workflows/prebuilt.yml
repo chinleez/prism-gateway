@@ -60,7 +60,7 @@ jobs:
           ls -lh prism-prebuilt.tar.gz
           cat manifest.json
 
-      - name: Publish rolling prebuilt release (tag: latest)
+      - name: "Publish rolling prebuilt release (tag: latest)"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -73,7 +73,7 @@ jobs:
             manifest.json \
             --target "${{ github.sha }}" \
             --title "Prism Gateway 预构建最新版 (latest)" \
-            --notes "GitHub Actions 自动构建产物（含编译好的 dist 与生产依赖，下载即运行，无需本地编译）。\n\nCommit: \`${{ github.sha }}\`\n"
+            --notes "GitHub Actions 自动构建产物（含编译好的 dist 与生产依赖，下载即运行，无需本地编译）。Commit: ${{ github.sha }}"
 
       - name: Summary
         run: |
