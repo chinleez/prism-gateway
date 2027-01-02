@@ -526,7 +526,6 @@ export function writeLog(deps: GatewayDeps, input: LogInput): void {
       api_key_id: input.apiKey?.id ?? null,
       api_key_name: input.apiKey?.name ?? null,
     });
-    deps.store.maybePruneLogs(deps.config.maxLogs);
   } catch (error) {
     console.error('[prism] failed to write request log:', errorMessage(error));
   }

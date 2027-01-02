@@ -21,6 +21,7 @@ export interface AppConfig {
   recoveryProbeMaxMs: number;
   /** Per-probe timeout in milliseconds. */
   recoveryProbeTimeoutMs: number;
+  /** @deprecated Log auto-pruning removed: request logs are kept indefinitely. Kept only for config compatibility. */
   maxLogs: number;
   corsOrigins: string[] | '*';
   cookieSecure: boolean;

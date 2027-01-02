@@ -231,7 +231,6 @@ CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
 
 export class Store {
   readonly db: DatabaseSync;
-  private logInserts = 0;
 
   constructor(dbPath: string) {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -371,13 +370,6 @@ export class Store {
     this.run('DELETE FROM sessions WHERE expires_at <= ?', Date.now());
   }
 
-  pruneLogs(maxLogs: number): void {
-    this.run(
-      'DELETE FROM request_logs WHERE id NOT IN (SELECT id FROM request_logs ORDER BY id DESC LIMIT ?)',
-      maxLogs,
-    );
-  }
-
   insertLog(entry: Omit<RequestLogRow, 'id'>): void {
     this.run(
       `INSERT INTO request_logs (
@@ -411,10 +403,6 @@ export class Store {
       entry.api_key_id,
       entry.api_key_name,
     );
-    this.logInserts += 1;
   }
 
-  maybePruneLogs(maxLogs: number): void {
-    if (this.logInserts > 0 && this.logInserts % 50 === 0) this.pruneLogs(maxLogs);
-  }
 }

@@ -40,20 +40,10 @@ server.on('error', (error: NodeJS.ErrnoException) => {
   process.exit(1);
 });
 
-const pruneTimer = setInterval(() => {
-  try {
-    store.pruneLogs(config.maxLogs);
-  } catch (error) {
-    console.error('[prism] 清理请求日志失败：', error);
-  }
-}, 10 * 60 * 1000);
-pruneTimer.unref();
-
 let shuttingDown = false;
 function shutdown(): void {
   if (shuttingDown) return;
   shuttingDown = true;
-  clearInterval(pruneTimer);
   server.close(() => {
     instance.close();
     process.exit(0);

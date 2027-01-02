@@ -43,7 +43,6 @@ export function createApp(overrides: Partial<AppConfig> = {}): AppInstance {
   const config: AppConfig = { ...loadConfig(), ...overrides };
   const store = new Store(path.join(config.dataDir, 'gateway.db'));
   store.initAdmin(config);
-  store.pruneLogs(config.maxLogs);
   // Plain-text provider secrets by default: only touch legacy master.key when migrating old ciphertext rows.
   let box: SecretBox | null = null;
   const legacyCount =
