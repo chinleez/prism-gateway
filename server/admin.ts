@@ -22,6 +22,7 @@ import type {
   RoutingStrategy,
   Store,
 } from './db.js';
+import { findPresetPrice, resolvePrice, toEffectivePrice } from './pricing.js';
 import {
   buildProviderProbe,
   extractRemoteModelIds,
@@ -213,6 +214,25 @@ const strategySchema = z.enum(['priority', 'weighted', 'round_robin'], {
   error: '路由策略必须是 priority、weighted 或 round_robin',
 });
 
+const modelPriceFieldSchema = (label: string) =>
+  z.number({ error: `${label}必须是数字` }).min(0, `${label}不能小于 0`).max(1_000_000, `${label}数值过大`).nullable().optional();
+
+function assertValidPricePair(input: number | null, output: number | null): void {
+  if ((input === null) !== (output === null)) {
+    throw new HttpError(400, '自定义单价需同时填写「输入单价」和「输出单价」，或全部留空使用自动匹配参考价。', 'validation_error', {
+      priceInput: '输入与输出单价需同时填写或同时留空',
+      priceOutput: '输入与输出单价需同时填写或同时留空',
+    });
+  }
+}
+
+const modelPriceShape = {
+  priceInput: modelPriceFieldSchema('输入单价'),
+  priceOutput: modelPriceFieldSchema('输出单价'),
+  priceCacheRead: modelPriceFieldSchema('缓存命中单价'),
+  priceCacheWrite: modelPriceFieldSchema('缓存写入单价'),
+};
+
 const createModelSchema = z.object({
   name: z
     .string({ error: '请输入模型名称' })
@@ -224,6 +244,7 @@ const createModelSchema = z.object({
   description: z.string().trim().max(300, '描述最多 300 个字符').optional(),
   strategy: strategySchema.default('priority'),
   balanceMode: balanceModeSchema.optional(),
+  ...modelPriceShape,
   enabled: z.boolean().default(true),
 });
 
@@ -239,6 +260,7 @@ const updateModelSchema = z.object({
   description: z.string().trim().max(300, '描述最多 300 个字符').optional(),
   strategy: strategySchema.optional(),
   balanceMode: balanceModeSchema.optional(),
+  ...modelPriceShape,
   enabled: z.boolean().optional(),
 });
 
@@ -436,6 +458,9 @@ function modelDto(
   const routes = (routesByModel.get(model.id) ?? []).map((route) =>
     routeDto(route, providers.get(route.provider_id), deps.health.snapshot(route.id), deps.inflight.count(route.id)),
   );
+  const rawRoutes = routesByModel.get(model.id) ?? [];
+  const firstUpstream = rawRoutes.find((r) => r.enabled)?.upstream_model ?? rawRoutes[0]?.upstream_model ?? null;
+  const effectivePrice = resolvePrice(model, firstUpstream, model.name);
   return {
     id: model.id,
     name: model.name,
@@ -443,6 +468,11 @@ function modelDto(
     description: model.description,
     strategy: model.routing_strategy,
     balanceMode: model.balance_mode ?? null,
+    priceInput: model.price_input ?? null,
+    priceOutput: model.price_output ?? null,
+    priceCacheRead: model.price_cache_read ?? null,
+    priceCacheWrite: model.price_cache_write ?? null,
+    effectivePrice,
     enabled: Boolean(model.enabled),
     routes,
     createdAt: iso(model.created_at),
@@ -468,8 +498,18 @@ function singleModelDto(deps: AdminDeps, modelId: string): Record<string, unknow
   return found;
 }
 
-function apiKeyDto(row: ApiKeyRow): Record<string, unknown> {
+function apiKeyDto(store: Store, row: ApiKeyRow): Record<string, unknown> {
+  const costs = store.get<{ cost24h: number; totalCost: number }>(
+    `SELECT
+       COALESCE(SUM(CASE WHEN created_at >= ? THEN COALESCE(cost_usd, 0) ELSE 0 END), 0) AS cost24h,
+       COALESCE(SUM(COALESCE(cost_usd, 0)), 0) AS totalCost
+     FROM request_logs WHERE api_key_id = ?`,
+    Date.now() - 24 * 3_600_000,
+    row.id,
+  );
   return {
+    cost24h: costs ? Number(costs.cost24h) : 0,
+    totalCost: costs ? Number(costs.totalCost) : 0,
     id: row.id,
     name: row.name,
     keyPrefix: row.key_prefix,
@@ -507,6 +547,7 @@ function logDto(row: RequestLogRow): Record<string, unknown> {
       row.cached_tokens !== null && row.cached_tokens !== undefined && row.prompt_tokens && row.prompt_tokens > 0
         ? Math.min(1, row.cached_tokens / row.prompt_tokens)
         : null,
+    costUsd: row.cost_usd ?? null,
     stream: Boolean(row.stream),
     attempts: row.attempts,
     error: row.error,
@@ -1032,17 +1073,24 @@ export function createAdminRouter(deps: AdminDeps): Router {
     const duplicate = store.get<{ id: string }>('SELECT id FROM models WHERE name = ?', input.name);
     if (duplicate) throw new HttpError(409, `模型「${input.name}」已存在。`, 'duplicate_name', { name: '模型名称已存在' });
 
+    const priceInput = input.priceInput ?? null;
+    const priceOutput = input.priceOutput ?? null;
+    assertValidPricePair(priceInput, priceOutput);
     const id = randomUUID();
     const now = Date.now();
     store.run(
-      `INSERT INTO models (id, name, display_name, description, routing_strategy, balance_mode, enabled, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO models (id, name, display_name, description, routing_strategy, balance_mode, price_input, price_output, price_cache_read, price_cache_write, enabled, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       input.name,
       input.displayName ? input.displayName : null,
       input.description ? input.description : null,
       input.strategy,
       input.balanceMode ?? null,
+      priceInput,
+      priceOutput,
+      input.priceCacheRead ?? null,
+      input.priceCacheWrite ?? null,
       input.enabled ? 1 : 0,
       now,
       now,
@@ -1128,10 +1176,17 @@ export function createAdminRouter(deps: AdminDeps): Router {
         }
       }
 
+      const inheritPriceSource = target.price_input === null ? sources.find((s) => s.price_input !== null) : undefined;
       store.run(
-        `UPDATE models SET routing_strategy = ?, balance_mode = ?, enabled = 1, updated_at = ? WHERE id = ?`,
+        `UPDATE models SET routing_strategy = ?, balance_mode = ?,
+            price_input = ?, price_output = ?, price_cache_read = ?, price_cache_write = ?,
+            enabled = 1, updated_at = ? WHERE id = ?`,
         input.strategy ?? target.routing_strategy,
         input.balanceMode === undefined ? target.balance_mode : input.balanceMode,
+        inheritPriceSource ? inheritPriceSource.price_input : target.price_input,
+        inheritPriceSource ? inheritPriceSource.price_output : target.price_output,
+        inheritPriceSource ? inheritPriceSource.price_cache_read : target.price_cache_read,
+        inheritPriceSource ? inheritPriceSource.price_cache_write : target.price_cache_write,
         Date.now(),
         target.id,
       );
@@ -1162,15 +1217,26 @@ export function createAdminRouter(deps: AdminDeps): Router {
         }
       }
     }
+    const nextPriceInput = input.priceInput === undefined ? existing.price_input : input.priceInput;
+    const nextPriceOutput = input.priceOutput === undefined ? existing.price_output : input.priceOutput;
+    assertValidPricePair(nextPriceInput, nextPriceOutput);
+    const nextPriceCacheRead = nextPriceInput === null ? null : (input.priceCacheRead === undefined ? existing.price_cache_read : input.priceCacheRead);
+    const nextPriceCacheWrite = nextPriceInput === null ? null : (input.priceCacheWrite === undefined ? existing.price_cache_write : input.priceCacheWrite);
     store.run(
       `UPDATE models
-          SET name = ?, display_name = ?, description = ?, routing_strategy = ?, balance_mode = ?, enabled = ?, updated_at = ?
+          SET name = ?, display_name = ?, description = ?, routing_strategy = ?, balance_mode = ?,
+              price_input = ?, price_output = ?, price_cache_read = ?, price_cache_write = ?,
+              enabled = ?, updated_at = ?
         WHERE id = ?`,
       input.name ?? existing.name,
       input.displayName === undefined ? existing.display_name : input.displayName || null,
       input.description === undefined ? existing.description : input.description || null,
       input.strategy ?? existing.routing_strategy,
       input.balanceMode === undefined ? existing.balance_mode : input.balanceMode,
+      nextPriceInput,
+      nextPriceOutput,
+      nextPriceCacheRead,
+      nextPriceCacheWrite,
       input.enabled === undefined ? existing.enabled : input.enabled ? 1 : 0,
       Date.now(),
       existing.id,
@@ -1332,7 +1398,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
 
   router.get('/api-keys', (_req, res) => {
     const rows = store.all<ApiKeyRow>('SELECT * FROM api_keys ORDER BY created_at DESC');
-    res.json(rows.map(apiKeyDto));
+    res.json(rows.map((row) => apiKeyDto(store, row)));
   });
 
   router.post('/api-keys', (req, res) => {
@@ -1355,7 +1421,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
       expiresAt,
       now,
     );
-    res.status(201).json({ key: generated.key, item: apiKeyDto(getKeyOrThrow(id)) });
+    res.status(201).json({ key: generated.key, item: apiKeyDto(store, getKeyOrThrow(id)) });
   });
 
   router.patch('/api-keys/:id', (req, res) => {
@@ -1370,7 +1436,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
       normalizeRpm(input.rpmLimit, existing.rpm_limit),
       existing.id,
     );
-    res.json(apiKeyDto(getKeyOrThrow(existing.id)));
+    res.json(apiKeyDto(store, getKeyOrThrow(existing.id)));
   });
 
   router.delete('/api-keys/:id', (req, res) => {
@@ -1471,6 +1537,8 @@ export function createAdminRouter(deps: AdminDeps): Router {
       prompt_tokens: number;
       completion_tokens: number;
       total_tokens: number;
+      cost_usd: number;
+      unpriced_requests: number;
     } & CacheAggregateRow>(
       `SELECT COUNT(*) AS requests,
               COALESCE(SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END), 0) AS successes,
@@ -1478,10 +1546,12 @@ export function createAdminRouter(deps: AdminDeps): Router {
               COALESCE(SUM(COALESCE(prompt_tokens, 0)), 0) AS prompt_tokens,
               COALESCE(SUM(COALESCE(completion_tokens, 0)), 0) AS completion_tokens,
               COALESCE(SUM(COALESCE(total_tokens, 0)), 0) AS total_tokens,
+              COALESCE(SUM(COALESCE(cost_usd, 0)), 0) AS cost_usd,
+              COALESCE(SUM(CASE WHEN cost_usd IS NULL AND success = 1 AND COALESCE(total_tokens, 0) > 0 THEN 1 ELSE 0 END), 0) AS unpriced_requests,
               ${CACHE_SELECT_COLUMNS}
          FROM request_logs WHERE created_at >= ?`,
       start,
-    ) ?? { requests: 0, successes: 0, avg_latency: null, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cached_tokens: 0, cache_write_tokens: 0, cache_prompt_tokens: 0, cache_requests: 0 };
+    ) ?? { requests: 0, successes: 0, avg_latency: null, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cost_usd: 0, unpriced_requests: 0, cached_tokens: 0, cache_write_tokens: 0, cache_prompt_tokens: 0, cache_requests: 0 };
     const totalsCache = cacheSummary(totalsRow);
     const requests = Number(totalsRow.requests);
     const successes = Number(totalsRow.successes);
@@ -1494,6 +1564,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
       errors: number;
       avg_latency: number | null;
       tokens: number;
+      cost_usd: number;
       cached_tokens: number;
       cache_prompt_tokens: number;
     }>(
@@ -1503,6 +1574,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
               COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0) AS errors,
               AVG(latency_ms) AS avg_latency,
               COALESCE(SUM(COALESCE(total_tokens, 0)), 0) AS tokens,
+              COALESCE(SUM(COALESCE(cost_usd, 0)), 0) AS cost_usd,
               COALESCE(SUM(COALESCE(cached_tokens, 0)), 0) AS cached_tokens,
               COALESCE(SUM(CASE WHEN cached_tokens IS NOT NULL THEN COALESCE(prompt_tokens, 0) ELSE 0 END), 0) AS cache_prompt_tokens
          FROM request_logs
@@ -1523,6 +1595,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
         errors: row ? Number(row.errors) : 0,
         avgLatencyMs: row && row.avg_latency !== null ? round1(Number(row.avg_latency)) : 0,
         tokens: row ? Number(row.tokens) : 0,
+        costUsd: row ? Number(row.cost_usd) : 0,
         cachedTokens: row ? Number(row.cached_tokens) : 0,
         cacheHitRate: row && Number(row.cache_prompt_tokens) > 0 ? Math.min(1, Number(row.cached_tokens) / Number(row.cache_prompt_tokens)) : null,
       };
@@ -1534,11 +1607,13 @@ export function createAdminRouter(deps: AdminDeps): Router {
       errors: number;
       avg_latency: number | null;
       tokens: number;
+      cost_usd: number;
     } & CacheAggregateRow>(
       `SELECT model, COUNT(*) AS requests,
               COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0) AS errors,
               AVG(latency_ms) AS avg_latency,
               COALESCE(SUM(COALESCE(total_tokens, 0)), 0) AS tokens,
+              COALESCE(SUM(COALESCE(cost_usd, 0)), 0) AS cost_usd,
               ${CACHE_SELECT_COLUMNS}
          FROM request_logs WHERE created_at >= ?
         GROUP BY model ORDER BY requests DESC, model ASC LIMIT 8`,
@@ -1553,12 +1628,14 @@ export function createAdminRouter(deps: AdminDeps): Router {
         errors: number;
         avg_latency: number | null;
         tokens: number;
+        cost_usd: number;
       } & TpsAggregateRow & CacheAggregateRow
     >(
       `SELECT provider_id, provider_name, COUNT(*) AS requests,
               COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0) AS errors,
               AVG(latency_ms) AS avg_latency,
               COALESCE(SUM(COALESCE(total_tokens, 0)), 0) AS tokens,
+              COALESCE(SUM(COALESCE(cost_usd, 0)), 0) AS cost_usd,
               ${TPS_SELECT_COLUMNS},
               ${CACHE_SELECT_COLUMNS}
          FROM request_logs WHERE created_at >= ? AND provider_id IS NOT NULL
@@ -1593,6 +1670,8 @@ export function createAdminRouter(deps: AdminDeps): Router {
         promptTokens: Number(totalsRow.prompt_tokens),
         completionTokens: Number(totalsRow.completion_tokens),
         totalTokens: Number(totalsRow.total_tokens),
+        costUsd: Number(totalsRow.cost_usd),
+        unpricedRequests: Number(totalsRow.unpriced_requests),
         ...totalsCache,
       },
       series,
@@ -1603,6 +1682,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
         successRate: Number(row.requests) > 0 ? (Number(row.requests) - Number(row.errors)) / Number(row.requests) : null,
         avgLatencyMs: row.avg_latency !== null ? round1(Number(row.avg_latency)) : 0,
         tokens: Number(row.tokens),
+        costUsd: Number(row.cost_usd),
         ...cacheSummary(row),
       })),
       providers: providerRows.map((row) => ({
@@ -1613,6 +1693,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
         successRate: Number(row.requests) > 0 ? (Number(row.requests) - Number(row.errors)) / Number(row.requests) : null,
         avgLatencyMs: row.avg_latency !== null ? round1(Number(row.avg_latency)) : 0,
         tokens: Number(row.tokens),
+        costUsd: Number(row.cost_usd),
         tps: tpsSummary(row).tps,
         tpsSamples: tpsSummary(row).tpsSamples,
         avgTtftMs: tpsSummary(row).avgTtftMs,
@@ -1631,6 +1712,15 @@ export function createAdminRouter(deps: AdminDeps): Router {
         apiKeys: Number(keyCounts.total),
         enabledApiKeys: Number(keyCounts.enabled),
       },
+    });
+  });
+
+  router.get('/pricing/lookup', (req, res) => {
+    const name = typeof req.query.name === 'string' ? req.query.name : '';
+    const upstream = typeof req.query.upstream === 'string' ? req.query.upstream : '';
+    const found = findPresetPrice(upstream || null, name || null);
+    res.json({
+      match: found ? { matchedBy: found.matchedBy, price: toEffectivePrice(found.price, 'preset', found.matchedBy) } : null,
     });
   });
 

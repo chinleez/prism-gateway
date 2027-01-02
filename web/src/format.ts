@@ -118,3 +118,27 @@ export function endpointLabel(endpoint: string): string {
   if (endpoint === 'chat.completions') return 'Chat';
   return endpoint;
 }
+
+export const USD_TO_CNY_RATE = 7.2;
+
+/** Formats a USD cost amount into $ or ¥ with sensible precision for tiny/large amounts. */
+export function formatCost(
+  valueUsd: number | null | undefined,
+  currency: 'USD' | 'CNY' = 'USD',
+  rate: number = USD_TO_CNY_RATE,
+): string {
+  if (valueUsd === null || valueUsd === undefined || Number.isNaN(valueUsd)) return '—';
+  const symbol = currency === 'CNY' ? '¥' : '$';
+  const v = valueUsd * (currency === 'CNY' ? rate : 1);
+  const abs = Math.abs(v);
+  if (abs === 0) return `${symbol}0.00`;
+  if (abs >= 1000) return `${symbol}${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  if (abs >= 1) return `${symbol}${v.toFixed(2)}`;
+  if (abs >= 0.01) return `${symbol}${v.toFixed(3)}`;
+  return `${symbol}${v.toFixed(5)}`;
+}
+
+/** Formats per-1M unit price (e.g. 2.5 -> '2.5', 0.125 -> '0.125'). */
+export function formatUnitPrice(value: number): string {
+  return String(Number(value.toFixed(4)));
+}

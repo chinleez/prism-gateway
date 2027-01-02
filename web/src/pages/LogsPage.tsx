@@ -29,6 +29,8 @@ import {
   formatLatency,
   formatNumber,
   formatPercent,
+  formatCost,
+  USD_TO_CNY_RATE,
   formatRelative,
   formatShortTime,
 } from '../format';
@@ -80,6 +82,12 @@ function LogDetailModal({
       log.cachedTokens !== null
         ? `命中 ${formatNumber(log.cachedTokens)}${log.cacheWriteTokens !== null ? ` · 写入 ${formatNumber(log.cacheWriteTokens)}` : ''}（命中率 ${formatPercent(log.cacheHitRate)}）`
         : '—（上游未上报缓存数据）',
+    ],
+    [
+      '本次费用',
+      log.costUsd !== null
+        ? `${formatCost(log.costUsd)}（约 ¥${(log.costUsd * USD_TO_CNY_RATE).toFixed(4)}）`
+        : '—（未匹配到模型单价）',
     ],
   ];
 
@@ -508,6 +516,9 @@ export default function LogsPage() {
                       </td>
                       <td className="whitespace-nowrap text-right text-xs tabular-nums text-slate-400">
                         {formatLatency(log.latencyMs)}
+                        {log.costUsd !== null && (
+                          <div className="mt-0.5 text-[10.5px] text-amber-200/80">{formatCost(log.costUsd)}</div>
+                        )}
                       </td>
                       <td className="whitespace-nowrap text-right text-xs tabular-nums text-slate-400">
                         {log.totalTokens !== null ? formatNumber(log.totalTokens) : '—'}

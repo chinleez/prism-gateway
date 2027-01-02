@@ -24,7 +24,7 @@ import {
   Toggle,
   cn,
 } from '../components/ui';
-import { formatDateTime, formatRelative } from '../format';
+import { formatCost, formatDateTime, formatRelative } from '../format';
 import type { ApiKeyItem, KeyInput, Model } from '../types';
 
 const KEY_NAME_MAX = 60;
@@ -571,6 +571,9 @@ export default function KeysPage() {
                     <div className="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11.5px] text-slate-400">
                       <span>限流：{key.rpmLimit ? `${key.rpmLimit} 次/分` : '不限制'}</span>
                       <span>最近使用：{formatRelative(key.lastUsedAt)}</span>
+                      <span className="col-span-2 truncate text-amber-200/80">
+                        费用：24h {formatCost(key.cost24h ?? 0)} · 累计 {formatCost(key.totalCost ?? 0)}
+                      </span>
                       <span className="col-span-2 truncate">
                         有效期：{key.expiresAt ? (expired ? `已过期（${formatDateTime(key.expiresAt)}）` : formatDateTime(key.expiresAt)) : '永不过期'}
                       </span>
@@ -673,7 +676,12 @@ export default function KeysPage() {
                             <span className="text-xs text-slate-500">永不过期</span>
                           )}
                         </td>
-                        <td className="whitespace-nowrap text-xs text-slate-400">{formatRelative(key.lastUsedAt)}</td>
+                        <td className="whitespace-nowrap text-xs text-slate-400">
+                          {formatRelative(key.lastUsedAt)}
+                          <div className="mt-0.5 text-[11px] text-amber-200/80 tabular-nums">
+                            24h {formatCost(key.cost24h ?? 0)} · 累计 {formatCost(key.totalCost ?? 0)}
+                          </div>
+                        </td>
                         <td>
                           <div className="flex items-center gap-2">
                             <Toggle

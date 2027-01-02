@@ -43,6 +43,10 @@ export interface ModelRow {
   description: string | null;
   routing_strategy: RoutingStrategy;
   balance_mode: BalanceMode | null;
+  price_input: number | null;
+  price_output: number | null;
+  price_cache_read: number | null;
+  price_cache_write: number | null;
   enabled: number;
   created_at: number;
   updated_at: number;
@@ -95,6 +99,7 @@ export interface RequestLogRow {
   total_tokens: number | null;
   cached_tokens: number | null;
   cache_write_tokens: number | null;
+  cost_usd: number | null;
   stream: number;
   attempts: number;
   error: string | null;
@@ -151,6 +156,10 @@ CREATE TABLE IF NOT EXISTS models (
   routing_strategy TEXT NOT NULL DEFAULT 'priority'
     CHECK (routing_strategy IN ('priority', 'weighted', 'round_robin')),
   balance_mode TEXT,
+  price_input REAL,
+  price_output REAL,
+  price_cache_read REAL,
+  price_cache_write REAL,
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
@@ -202,6 +211,7 @@ CREATE TABLE IF NOT EXISTS request_logs (
   total_tokens INTEGER,
   cached_tokens INTEGER,
   cache_write_tokens INTEGER,
+  cost_usd REAL,
   stream INTEGER NOT NULL DEFAULT 0,
   attempts INTEGER NOT NULL DEFAULT 1,
   error TEXT,
@@ -241,7 +251,13 @@ export class Store {
       }
     };
 
-    ensureColumns('models', [['balance_mode', 'TEXT']]);
+    ensureColumns('models', [
+      ['balance_mode', 'TEXT'],
+      ['price_input', 'REAL'],
+      ['price_output', 'REAL'],
+      ['price_cache_read', 'REAL'],
+      ['price_cache_write', 'REAL'],
+    ]);
 
     ensureColumns('providers', [
       ['api_key', 'TEXT'],
@@ -262,6 +278,7 @@ export class Store {
       ['first_token_ms', 'INTEGER'],
       ['cached_tokens', 'INTEGER'],
       ['cache_write_tokens', 'INTEGER'],
+      ['cost_usd', 'REAL'],
     ]);
     // Backfill historical rows so non-stream TPS can still be computed from recorded latency.
     this.db.exec('UPDATE request_logs SET upstream_latency_ms = latency_ms WHERE upstream_latency_ms IS NULL');
@@ -318,9 +335,9 @@ export class Store {
       `INSERT INTO request_logs (
         request_id, created_at, model, endpoint, provider_id, provider_name, route_id, upstream_model,
         status_code, success, latency_ms, upstream_latency_ms, first_token_ms,
-        prompt_tokens, completion_tokens, total_tokens, cached_tokens, cache_write_tokens,
+        prompt_tokens, completion_tokens, total_tokens, cached_tokens, cache_write_tokens, cost_usd,
         stream, attempts, error, api_key_id, api_key_name
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       entry.request_id,
       entry.created_at,
       entry.model,
@@ -339,6 +356,7 @@ export class Store {
       entry.total_tokens,
       entry.cached_tokens ?? null,
       entry.cache_write_tokens ?? null,
+      entry.cost_usd ?? null,
       entry.stream,
       entry.attempts,
       entry.error,

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   AlertCircle,
   Boxes,
+  Coins,
   Layers,
   Download,
   Pencil,
@@ -12,6 +13,7 @@ import {
 import { adminApi, getErrorMessage, getFieldErrors } from '../api';
 import { useToast } from '../components/Toast';
 import MergeModelsModal from '../components/MergeModelsModal';
+import PricingModal from '../components/PricingModal';
 import {
   ConfirmDialog,
   EmptyState,
@@ -29,6 +31,7 @@ import {
   STRATEGY_HINT,
   STRATEGY_LABEL,
   BALANCE_MODE_LABEL,
+  formatUnitPrice,
   formatTimeout,
 } from '../format';
 import { useNow } from '../hooks';
@@ -619,6 +622,7 @@ export default function ModelsPage() {
   const [togglingRouteId, setTogglingRouteId] = useState<string | null>(null);
   const [mergeModal, setMergeModal] = useState<{ open: boolean; targetId: string | null }>({ open: false, targetId: null });
   const [balanceChangingId, setBalanceChangingId] = useState<string | null>(null);
+  const [pricingModelId, setPricingModelId] = useState<string | null>(null);
   const [togglingModelId, setTogglingModelId] = useState<string | null>(null);
 
   const load = useCallback(async (silent = false) => {
@@ -844,6 +848,31 @@ export default function ModelsPage() {
                         size="sm"
                       />
                     </div>
+                    <button
+                      type="button"
+                      className={cn(
+                        'inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11.5px] font-medium transition-colors',
+                        model.effectivePrice
+                          ? 'border-amber-400/25 bg-amber-400/[0.07] text-amber-200 hover:bg-amber-400/15'
+                          : 'border-white/[0.1] text-slate-400 hover:text-slate-200',
+                      )}
+                      onClick={() => setPricingModelId(model.id)}
+                      title={
+                        model.effectivePrice
+                          ? `当前${model.effectivePrice.source === 'custom' ? '自定义单价' : '内置参考价'}：输入 $${formatUnitPrice(model.effectivePrice.input)} / 输出 $${formatUnitPrice(model.effectivePrice.output)} / 缓存读取 $${formatUnitPrice(model.effectivePrice.cacheRead)}（每 1M tokens）。点击修改`
+                          : '未匹配到模型单价，点击设置输入/输出单价以统计费用'
+                      }
+                    >
+                      <Coins className="h-3.5 w-3.5" />
+                      {model.effectivePrice
+                        ? `入 $${formatUnitPrice(model.effectivePrice.input)} / 出 $${formatUnitPrice(model.effectivePrice.output)}`
+                        : '设置单价'}
+                      {model.effectivePrice && (
+                        <span className="text-[10px] text-amber-300/60">
+                          {model.effectivePrice.source === 'custom' ? '·自定义' : '·参考'}
+                        </span>
+                      )}
+                    </button>
                     <div className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.02] px-2" title="一对多负载均衡配置">
                       <Layers className="h-3.5 w-3.5 text-cyan-300" />
                       <select
@@ -1101,6 +1130,14 @@ export default function ModelsPage() {
         onClose={() => setRouteModal(null)}
         onSaved={() => {
           setRouteModal(null);
+          void load(true);
+        }}
+      />
+
+      <PricingModal
+        model={(models ?? []).find((m) => m.id === pricingModelId) ?? null}
+        onClose={() => setPricingModelId(null)}
+        onSaved={() => {
           void load(true);
         }}
       />

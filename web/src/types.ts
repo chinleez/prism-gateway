@@ -146,6 +146,15 @@ export interface Route {
   updatedAt: string;
 }
 
+export interface ModelPriceInfo {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  source: 'custom' | 'preset';
+  matchedBy?: string;
+}
+
 export interface Model {
   id: string;
   name: string;
@@ -153,6 +162,11 @@ export interface Model {
   description: string | null;
   strategy: RoutingStrategy;
   balanceMode: BalanceMode | null;
+  priceInput: number | null;
+  priceOutput: number | null;
+  priceCacheRead: number | null;
+  priceCacheWrite: number | null;
+  effectivePrice: ModelPriceInfo | null;
   enabled: boolean;
   routes: Route[];
   createdAt: string;
@@ -160,6 +174,8 @@ export interface Model {
 }
 
 export interface ApiKeyItem {
+  cost24h: number;
+  totalCost: number;
   id: string;
   name: string;
   keyPrefix: string;
@@ -197,6 +213,7 @@ export interface RequestLog {
   cachedTokens: number | null;
   cacheWriteTokens: number | null;
   cacheHitRate: number | null;
+  costUsd: number | null;
   stream: boolean;
   attempts: number;
   error: string | null;
@@ -214,6 +231,7 @@ export interface CacheStatsFields {
   cacheWriteTokens: number;
   cacheHitRate: number | null;
   cacheMeasuredRequests: number;
+  costUsd: number;
 }
 
 export interface StatsTotals extends CacheStatsFields {
@@ -225,6 +243,7 @@ export interface StatsTotals extends CacheStatsFields {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  unpricedRequests: number;
 }
 
 export interface StatsPoint {
@@ -234,6 +253,7 @@ export interface StatsPoint {
   errors: number;
   avgLatencyMs: number;
   tokens: number;
+  costUsd: number;
   cachedTokens: number;
   cacheHitRate: number | null;
 }
@@ -304,6 +324,10 @@ export interface ModelInput {
   description?: string;
   strategy?: RoutingStrategy;
   balanceMode?: BalanceMode | null;
+  priceInput?: number | null;
+  priceOutput?: number | null;
+  priceCacheRead?: number | null;
+  priceCacheWrite?: number | null;
   enabled?: boolean;
 }
 

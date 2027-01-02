@@ -30,6 +30,8 @@ import {
   formatNumber,
   formatPercent,
   formatShortTime,
+  formatCost,
+  USD_TO_CNY_RATE,
 } from '../format';
 import type { Model, Provider, RequestLog, Stats, StatsRange } from '../types';
 
@@ -47,6 +49,7 @@ const STAT_TONES = {
   amber: 'border-amber-400/25 bg-amber-500/10 text-amber-300 shadow-[0_0_24px_-8px_rgba(245,158,11,0.5)]',
   emerald: 'border-emerald-400/25 bg-emerald-500/10 text-emerald-300 shadow-[0_0_24px_-8px_rgba(16,185,129,0.5)]',
   teal: 'border-teal-400/25 bg-teal-500/10 text-teal-300 shadow-[0_0_24px_-8px_rgba(20,184,166,0.5)]',
+  sky: 'border-sky-400/25 bg-sky-500/10 text-sky-300 shadow-[0_0_24px_-8px_rgba(56,189,248,0.5)]',
 } as const;
 
 const STAT_SPARK_COLOR = {
@@ -55,6 +58,7 @@ const STAT_SPARK_COLOR = {
   amber: ['#fbbf24', '#f59e0b'],
   emerald: ['#34d399', '#10b981'],
   teal: ['#2dd4bf', '#0d9488'],
+  sky: ['#38bdf8', '#2563eb'],
 } as const;
 
 function MiniSparkline({ values, tone }: { values: number[]; tone: keyof typeof STAT_TONES }) {
@@ -169,8 +173,8 @@ function StatCard({
 function OverviewSkeleton() {
   return (
     <div className="space-y-4">
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-        {Array.from({ length: 5 }, (_, index) => (
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {Array.from({ length: 6 }, (_, index) => (
           <div key={index} className="skeleton h-[132px] w-full rounded-2xl" />
         ))}
       </div>
@@ -277,6 +281,7 @@ export default function OverviewPage() {
           requests: stat?.requests ?? 0,
           cachedTokens: stat?.cachedTokens ?? 0,
           cacheHitRate: stat?.cacheHitRate ?? null,
+          costUsd: stat?.costUsd ?? 0,
         };
       })
       .sort((a, b) => {
@@ -332,7 +337,7 @@ export default function OverviewPage() {
         <OverviewSkeleton />
       ) : stats && totals && counts ? (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <StatCard
               tone="violet"
               icon={<Activity className="h-4 w-4" />}
@@ -362,6 +367,16 @@ export default function OverviewPage() {
               sub={`输入 ${formatCompact(totals.promptTokens)} · 输出 ${formatCompact(totals.completionTokens)} tokens`}
             />
             <StatCard
+              tone="amber"
+              icon={<Coins className="h-4 w-4" />}
+              label="预估费用"
+              value={formatCost(totals.costUsd)}
+              values={stats.series.map((point) => point.costUsd)}
+              sub={`≈ ¥${(totals.costUsd * USD_TO_CNY_RATE).toFixed(2)}${
+                totals.unpricedRequests > 0 ? ` · ${totals.unpricedRequests} 次请求未匹配单价` : ' · 按模型单价逐笔累计'
+              }`}
+            />
+            <StatCard
               tone="teal"
               icon={<Zap className="h-4 w-4" />}
               label="缓存命中率"
@@ -378,7 +393,7 @@ export default function OverviewPage() {
               }
             />
             <StatCard
-              tone="emerald"
+              tone="sky"
               icon={<Boxes className="h-4 w-4" />}
               label="可用模型"
               value={String(counts.enabledModels)}
@@ -453,9 +468,10 @@ export default function OverviewPage() {
                               {item.model}
                             </span>
                           </div>
-                          <span className="shrink-0 tabular-nums text-slate-300">
-                            {formatNumber(item.requests)} 次
-                          </span>
+                          <div className="shrink-0 text-right tabular-nums">
+                            <div className="text-slate-300">{formatNumber(item.requests)} 次</div>
+                            <div className="mt-0.5 text-[11.5px] font-medium text-amber-200/90">{formatCost(item.costUsd)}</div>
+                          </div>
                         </div>
                         <div className="ml-7 mt-1.5 h-1.5 rounded-full bg-white/[0.05]">
                           <div
@@ -529,6 +545,7 @@ export default function OverviewPage() {
                             {formatLatency(log.latencyMs)}
                             {log.totalTokens !== null ? ` · ${formatNumber(log.totalTokens)} tok` : ''}
                             {log.cachedTokens !== null ? `（缓存 ${formatCompact(log.cachedTokens)}）` : ''}
+                            {log.costUsd !== null ? ` · ${formatCost(log.costUsd)}` : ''}
                           </span>
                         </div>
                         <div className="mt-0.5 text-[11px] tabular-nums text-slate-600">
@@ -578,6 +595,9 @@ export default function OverviewPage() {
                           </td>
                           <td className="whitespace-nowrap text-right text-xs tabular-nums text-slate-400">
                             {formatLatency(log.latencyMs)}
+                            {log.costUsd !== null && (
+                              <div className="mt-0.5 text-[10.5px] text-amber-200/80">{formatCost(log.costUsd)}</div>
+                            )}
                           </td>
                           <td className="whitespace-nowrap text-right text-xs tabular-nums text-slate-400">
                             {log.totalTokens !== null ? formatNumber(log.totalTokens) : '—'}
@@ -624,7 +644,7 @@ export default function OverviewPage() {
               ) : (
                 <>
                   <div className="flex-1 divide-y divide-white/[0.05]">
-                    {providerTpsRows.slice(0, 6).map(({ provider, tps, tpsSamples, avgTtftMs, requests, cacheHitRate }) => {
+                    {providerTpsRows.slice(0, 6).map(({ provider, tps, tpsSamples, avgTtftMs, requests, cacheHitRate, costUsd }) => {
                       const cooling = provider.health.cooldownRoutes > 0;
                       const degraded = provider.degradation.degraded;
                       const barWidth = tps !== null && maxTps > 0 ? Math.max(4, (tps / maxTps) * 100) : 0;
@@ -704,6 +724,12 @@ export default function OverviewPage() {
                               <>
                                 <span className="text-slate-700">·</span>
                                 <span className="text-teal-300/85">缓存命中 {formatPercent(cacheHitRate)}</span>
+                              </>
+                            )}
+                            {requests > 0 && (
+                              <>
+                                <span className="text-slate-700">·</span>
+                                <span className="text-amber-200/85">费用 {formatCost(costUsd)}</span>
                               </>
                             )}
                           </div>

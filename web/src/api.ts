@@ -8,6 +8,7 @@ import type {
   LogPage,
   Model,
   ModelInput,
+  ModelPriceInfo,
   Provider,
   ProviderInput,
   ProviderProbeResult,
@@ -175,6 +176,10 @@ export const adminApi = {
   // Models & routes
   listModels: (signal?: AbortSignal) => request<Model[]>('/models', { signal }),
   createModel: (payload: ModelInput) => request<Model>('/models', { method: 'POST', body: payload }),
+  lookupPricePreset: (params: { name?: string; upstream?: string }) =>
+    request<{ match: { matchedBy: string; price: ModelPriceInfo } | null }>(
+      `/pricing/lookup?name=${encodeURIComponent(params.name ?? '')}&upstream=${encodeURIComponent(params.upstream ?? '')}`,
+    ),
   updateModel: (id: string, payload: ModelInput) =>
     request<Model>(`/models/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),
   deleteModel: (id: string) => request<{ ok: boolean }>(`/models/${encodeURIComponent(id)}`, { method: 'DELETE' }),

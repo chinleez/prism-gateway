@@ -38,6 +38,7 @@ import {
 import type { AccountRecoveryManager } from './recovery.js';
 import { orderCandidates, type InflightTracker, type RouteCandidate, type RoundRobinCounters } from './router.js';
 import { extractOpenAIUsage, OpenAIStreamTracker, sseData, type Usage } from './sse.js';
+import { computeUsageCostUsd, resolvePrice } from '../pricing.js';
 
 const MAX_ERROR_BODY = 64 * 1024;
 const MAX_JSON_BODY = 32 * 1024 * 1024;
@@ -483,6 +484,20 @@ export interface LogInput {
 
 export function writeLog(deps: GatewayDeps, input: LogInput): void {
   try {
+    let costUsd: number | null = null;
+    if (input.success && input.usage) {
+      const modelRow = deps.store.get<{
+        price_input: number | null;
+        price_output: number | null;
+        price_cache_read: number | null;
+        price_cache_write: number | null;
+      }>(
+        'SELECT price_input, price_output, price_cache_read, price_cache_write FROM models WHERE name = ?',
+        input.modelName,
+      );
+      const price = resolvePrice(modelRow, input.upstreamModel, input.modelName);
+      costUsd = computeUsageCostUsd(input.usage, price);
+    }
     deps.store.insertLog({
       request_id: input.requestId,
       created_at: Date.now(),
@@ -502,6 +517,7 @@ export function writeLog(deps: GatewayDeps, input: LogInput): void {
       total_tokens: input.usage ? input.usage.total_tokens : null,
       cached_tokens: input.cachedTokens ?? null,
       cache_write_tokens: input.cacheWriteTokens ?? null,
+      cost_usd: costUsd,
       stream: input.streamed ? 1 : 0,
       attempts: input.attempts,
       error: input.error ? truncate(redactSecrets(input.error), 600) : null,
