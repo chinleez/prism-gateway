@@ -9,12 +9,23 @@ import {
   resolveProvider,
 } from './adapters.js';
 import type { HealthRegistry } from './health.js';
+import {
+  computeRateLimitNextProbeAt,
+  headersToRecord,
+  parseQuotaHeadersAndBody,
+  parseRateLimitSnapshotJson,
+  type ParsedQuotaLimit,
+  type RateLimitSnapshot,
+} from './quota-limits.js';
+import { applyUpstreamSessionHeaders } from './session-headers.js';
+import { effectiveProviderType } from './router.js';
 
 export interface ProbeOutcome {
   ok: boolean;
   httpStatus: number | null;
   latencyMs: number;
   message: string;
+  rateInfo?: ParsedQuotaLimit;
 }
 
 export interface ProbeRunResult extends ProbeOutcome {
@@ -29,6 +40,11 @@ interface ManagerDeps {
   config: AppConfig;
   fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
   lookupCache?: import('./lookup-cache.js').GatewayLookupCache;
+}
+
+function infoWindowKeep(existing: string | null, httpStatus: number | null, win: '5h' | '7d' | null): string | null {
+  if (httpStatus === 429) return win ?? existing;
+  return existing;
 }
 
 function cleanText(value: string, max = 280): string {
@@ -50,6 +66,7 @@ export class AccountRecoveryManager {
   private readonly config: AppConfig;
   private readonly fetchImpl: (url: string, init?: RequestInit) => Promise<Response>;
   private readonly lookupCache?: import('./lookup-cache.js').GatewayLookupCache;
+  private readonly lastSnapshotAt = new Map<string, number>();
   private timer: NodeJS.Timeout | null = null;
   private readonly inFlight = new Set<string>();
   private readonly activeAborts = new Map<string, AbortController>();
@@ -103,6 +120,7 @@ export class AccountRecoveryManager {
     status: number | null,
     error: string,
     consecutiveFailures: number,
+    rateHeaders?: Record<string, string>,
   ): boolean {
     if (this.closed) return false;
     const row = this.store.get<Pick<ProviderRow, 'id' | 'degraded_at'>>(
@@ -110,6 +128,10 @@ export class AccountRecoveryManager {
       providerId,
     );
     if (!row || row.degraded_at !== null) return false;
+
+    const now = Date.now();
+    const quotaInfo = status === 429 ? parseQuotaHeadersAndBody(429, rateHeaders ?? {}, error, now) : null;
+    if (status === 429 && rateHeaders) this.observeUpstreamResponse(providerId, status, rateHeaders, now);
 
     let kind: DegradeKind | null = null;
     let threshold = Infinity;
@@ -122,7 +144,12 @@ export class AccountRecoveryManager {
     } else if (status === 429) {
       kind = 'rate_limit';
       threshold = this.config.accountRateLimitThreshold;
-      label = '上游限流（HTTP 429）';
+      label =
+        quotaInfo?.window === '5h'
+          ? '5小时窗口限额已满（5h limit）'
+          : quotaInfo?.window === '7d'
+            ? '7天周限额已满（weekly / 7d limit）'
+            : '上游限流（HTTP 429）';
     } else if (status === null || status === 408 || status >= 500) {
       kind = 'upstream';
       threshold = this.config.breakerThreshold;
@@ -137,8 +164,34 @@ export class AccountRecoveryManager {
         ? `${label}，连续失败 ${consecutiveFailures} 次`
         : label;
     const detail = cleanText(error.replace(/^HTTP \d+[：:]\s*/, ''), 200);
-    this.degradeProvider(providerId, kind, `${suffix}：${detail}`);
+    const windowProbeAt = quotaInfo ? computeRateLimitNextProbeAt(quotaInfo, now, this.config.recoveryProbeInitialMs) : null;
+    this.degradeProvider(providerId, kind, `${suffix}：${detail}`, {
+      ...(windowProbeAt !== null ? { nextProbeAt: windowProbeAt } : {}),
+      quotaWindow: quotaInfo?.window ?? null,
+      quotaResetAt: quotaInfo?.window ? quotaInfo.resetAt : null,
+    });
     return true;
+  }
+
+  /** Observes rate-limit utilization headers on upstream responses (throttled for non-429) to render 5h/7d bars. */
+  observeUpstreamResponse(providerId: string, status: number, headers: Record<string, string>, now = Date.now(), force = false): void {
+    if (!force && status !== 429 && now - (this.lastSnapshotAt.get(providerId) ?? 0) < 10_000) return;
+    const info = parseQuotaHeadersAndBody(status, headers, null, now);
+    if (!info.snapshot.fiveHour && !info.snapshot.sevenDay) return;
+    this.lastSnapshotAt.set(providerId, now);
+    if (this.lastSnapshotAt.size > 1000) this.lastSnapshotAt.clear();
+
+    const row = this.store.get<{ rate_limit_snapshot: string | null }>(
+      'SELECT rate_limit_snapshot FROM providers WHERE id = ?',
+      providerId,
+    );
+    const prev = parseRateLimitSnapshotJson(row?.rate_limit_snapshot);
+    const next: RateLimitSnapshot = {
+      fiveHour: info.snapshot.fiveHour ?? prev?.fiveHour ?? null,
+      sevenDay: info.snapshot.sevenDay ?? prev?.sevenDay ?? null,
+      updatedAt: now,
+    };
+    this.store.run('UPDATE providers SET rate_limit_snapshot = ? WHERE id = ?', JSON.stringify(next), providerId);
   }
 
   /** Admin manually places an account into degraded state (also probed & auto-recovered once healthy). */
@@ -169,6 +222,7 @@ export class AccountRecoveryManager {
     this.store.run(
       `UPDATE providers
           SET degraded_at = NULL, degrade_reason = NULL, degrade_kind = NULL,
+              quota_window = NULL, quota_reset_at = NULL,
               probe_failures = 0, next_probe_at = NULL, last_probe_result = NULL,
               last_recovered_at = CASE WHEN ? THEN ? ELSE last_recovered_at END,
               recovery_count = recovery_count + CASE WHEN ? THEN 1 ELSE 0 END,
@@ -208,18 +262,26 @@ export class AccountRecoveryManager {
     this.health.resetProvider(providerId, this.routeIds(providerId));
   }
 
-  private degradeProvider(providerId: string, kind: DegradeKind, reason: string): void {
+  private degradeProvider(
+    providerId: string,
+    kind: DegradeKind,
+    reason: string,
+    opts?: { nextProbeAt?: number; quotaWindow?: string | null; quotaResetAt?: number | null },
+  ): void {
     const now = Date.now();
-    const nextProbeAt = now + this.config.recoveryProbeInitialMs;
+    const nextProbeAt = opts?.nextProbeAt ?? (now + this.config.recoveryProbeInitialMs);
     this.store.run(
       `UPDATE providers
           SET degraded_at = ?, degrade_reason = ?, degrade_kind = ?,
-              probe_failures = 0, next_probe_at = ?, last_probe_result = NULL, updated_at = ?
+              probe_failures = 0, next_probe_at = ?, last_probe_result = NULL,
+              quota_window = ?, quota_reset_at = ?, updated_at = ?
         WHERE id = ?`,
       now,
       cleanText(reason, 300),
       kind,
       nextProbeAt,
+      opts?.quotaWindow ?? null,
+      opts?.quotaResetAt ?? null,
       now,
       providerId,
     );
@@ -294,6 +356,7 @@ export class AccountRecoveryManager {
           this.store.run(
             `UPDATE providers
                 SET degraded_at = NULL, degrade_reason = NULL, degrade_kind = NULL,
+                    quota_window = NULL, quota_reset_at = NULL,
                     probe_failures = 0, next_probe_at = NULL, last_probe_at = ?,
                     last_probe_result = ?, last_recovered_at = ?,
                     recovery_count = recovery_count + 1, updated_at = ?
@@ -310,15 +373,36 @@ export class AccountRecoveryManager {
         } else {
           const failures = (latest.probe_failures ?? 0) + 1;
           const interval = this.backoffIntervalMs(failures);
+          let nextProbeAt = now + interval;
+          let nextQuotaWindow = infoWindowKeep(latest.quota_window, outcome.httpStatus, outcome.rateInfo?.window ?? null);
+          let nextQuotaResetAt = outcome.httpStatus === 429 ? (outcome.rateInfo?.resetAt ?? latest.quota_reset_at) : latest.quota_reset_at;
+
+          if (outcome.httpStatus === 429 && outcome.rateInfo) {
+            const computed = computeRateLimitNextProbeAt(outcome.rateInfo, now, interval);
+            if (computed !== null) {
+              nextProbeAt = computed;
+            } else {
+              nextProbeAt = now + interval;
+            }
+            // Gentle growth when 5h/7d window still full and upstream gave no reset hint (15m->30m or 60m->120m).
+            if (outcome.rateInfo.window && !outcome.rateInfo.resetAt && outcome.rateInfo.retryAfterMs === null) {
+              const baseMin = outcome.rateInfo.window === '5h' ? 15 : 60;
+              const mins = Math.min(baseMin * 2, baseMin * Math.max(1, failures));
+              nextProbeAt = now + mins * 60_000;
+            }
+          }
+
           this.store.run(
             `UPDATE providers
                 SET probe_failures = ?, next_probe_at = ?, last_probe_at = ?,
-                    last_probe_result = ?, updated_at = ?
+                    last_probe_result = ?, quota_window = ?, quota_reset_at = ?, updated_at = ?
               WHERE id = ? AND degraded_at IS NOT NULL`,
             failures,
-            now + interval,
+            nextProbeAt,
             now,
             cleanText(outcome.message, 300),
+            nextQuotaWindow,
+            nextQuotaResetAt,
             now,
             providerId,
           );
@@ -402,9 +486,10 @@ export class AccountRecoveryManager {
     let payload: string | undefined;
 
     if (route) {
+      const routeResolved = { ...resolved, row: { ...resolved.row, type: effectiveProviderType(route, row) } };
       const built = prepareUpstreamRequest(
         'chat.completions',
-        resolved,
+        routeResolved,
         route,
         {
           model: route.upstream_model,
@@ -427,6 +512,8 @@ export class AccountRecoveryManager {
 
     let response: Response;
     try {
+      const probeBody = payload ? JSON.parse(payload) : null;
+      headers = applyUpstreamSessionHeaders(url, headers, probeBody, undefined, 'recovery-probe');
       response = await this.fetchImpl(url, { method, headers, body: payload, signal });
     } catch (error) {
       const latencyMs = Date.now() - started;
@@ -447,6 +534,9 @@ export class AccountRecoveryManager {
     const text = (await response.text().catch(() => '')).slice(0, 16_384);
     const latencyMs = Date.now() - started;
     const status = response.status;
+    const hdrObj = headersToRecord(response.headers);
+    this.observeUpstreamResponse(row.id, status, hdrObj, Date.now(), true);
+    const rateInfo = status === 429 ? parseQuotaHeadersAndBody(429, hdrObj, text, Date.now()) : undefined;
 
     if (status >= 200 && status < 300) {
       return { ok: true, httpStatus: status, latencyMs, message: `探活成功（HTTP ${status}，${latencyMs}ms），账号已恢复` };
@@ -463,11 +553,13 @@ export class AccountRecoveryManager {
     }
     if (status === 429) {
       const detail = probeErrorMessage(status, text).replace(/^HTTP \d+[：:]\s*/, '');
+      const winLabel = rateInfo?.window === '5h' ? '（5小时窗口限额）' : rateInfo?.window === '7d' ? '（7天周限额）' : '';
       return {
         ok: false,
         httpStatus: status,
         latencyMs,
-        message: `仍未恢复：仍被限流 HTTP 429：${detail}`,
+        message: `仍未恢复：仍被限流 HTTP 429${winLabel}：${detail}`,
+        ...(rateInfo ? { rateInfo } : {}),
       };
     }
 
@@ -490,6 +582,7 @@ export class AccountRecoveryManager {
       httpStatus: status,
       latencyMs,
       message: `仍未恢复：上游异常 HTTP ${status}：${detail}`,
+      ...(rateInfo ? { rateInfo } : {}),
     };
   }
 }

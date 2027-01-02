@@ -75,6 +75,31 @@ export function formatPercent(rate: number | null | undefined): string {
   return `${(rate * 100).toFixed(1)}%`;
 }
 
+export function formatHumanDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.round(ms / 1000));
+  if (totalSec < 60) return `${totalSec} 秒`;
+  const totalMin = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  if (totalMin < 60) return sec > 0 ? `${totalMin} 分 ${sec} 秒` : `${totalMin} 分钟`;
+  const totalHour = Math.floor(totalMin / 60);
+  const min = totalMin % 60;
+  if (totalHour < 24) return min > 0 ? `${totalHour} 小时 ${min} 分` : `${totalHour} 小时`;
+  const days = Math.floor(totalHour / 24);
+  const hours = totalHour % 24;
+  return hours > 0 ? `${days} 天 ${hours} 小时` : `${days} 天`;
+}
+
+export function formatShortReset(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const ts = new Date(iso).getTime();
+  if (!Number.isFinite(ts)) return '';
+  const d = new Date(ts);
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  if (Math.abs(ts - Date.now()) < 24 * 3_600_000) return hm;
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${hm}`;
+}
+
 export function formatTimeout(ms: number): string {
   return ms % 1000 === 0 ? `${ms / 1000}s` : `${ms} ms`;
 }

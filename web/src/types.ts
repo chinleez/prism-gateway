@@ -70,6 +70,14 @@ export interface ProviderDegradation {
   intervalMs: number | null;
   lastRecoveredAt: string | null;
   recoveryCount: number;
+  quotaWindow: '5h' | '7d' | null;
+  quotaResetAt: string | null;
+}
+
+export interface ProviderRateLimits {
+  fiveHour: { usedPercent: number; resetAt: string | null } | null;
+  sevenDay: { usedPercent: number; resetAt: string | null } | null;
+  updatedAt: string | null;
 }
 
 export interface ProviderProbeResult {
@@ -93,6 +101,7 @@ export interface Provider {
   enabled: boolean;
   routeCount: number;
   health: ProviderHealth;
+  rateLimits: ProviderRateLimits | null;
   degradation: ProviderDegradation;
   tps24h: number | null;
   tpsSamples24h: number;

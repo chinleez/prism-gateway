@@ -38,6 +38,7 @@ import {
 import type { AccountRecoveryManager } from './recovery.js';
 import { effectiveProviderType, orderCandidates, type InflightTracker, type RouteCandidate, type RoundRobinCounters } from './router.js';
 import { applyUpstreamSessionHeaders } from './session-headers.js';
+import { headersToRecord } from './quota-limits.js';
 import { extractOpenAIUsage, OpenAIStreamTracker, sseData, type Usage } from './sse.js';
 import { computeUsageCostUsd, resolvePrice } from '../pricing.js';
 import type { OpenRouterCatalog } from '../openrouter-pricing.js';
@@ -84,8 +85,8 @@ type AttemptResult =
       upstreamLatencyMs: number;
       firstTokenMs: number | null;
     }
-  | { kind: 'retry'; status: number | null; error: string; timeout?: boolean }
-  | { kind: 'failure_response'; status: number; info: OpenAIErrorInfo }
+  | { kind: 'retry'; status: number | null; error: string; timeout?: boolean; rateHeaders?: Record<string, string> }
+  | { kind: 'failure_response'; status: number; info: OpenAIErrorInfo; rateHeaders?: Record<string, string> }
   | { kind: 'client_abort' };
 
 function describeFetchError(error: unknown): string {
@@ -225,6 +226,8 @@ async function runAttempt(
       return { kind: 'retry', status: null, error: `网络请求失败：${cleanError(describeFetchError(error), 300)}` };
     }
     clearTimer();
+    const rateHeaders = headersToRecord(upstream.headers);
+    deps.recovery.observeUpstreamResponse(candidate.provider.id, upstream.status, rateHeaders);
 
     if (!upstream.ok) {
       arm();
@@ -237,13 +240,13 @@ async function runAttempt(
       clearTimer();
       if (abortReason === 'client') return { kind: 'client_abort' };
       if (abortReason === 'timeout') {
-        return { kind: 'retry', status: null, timeout: true, error: `读取上游错误响应超时（${timeoutMs}ms）` };
+        return { kind: 'retry', status: null, timeout: true, error: `读取上游错误响应超时（${timeoutMs}ms）`, rateHeaders };
       }
       const info = normalizeUpstreamError(providerType, upstream.status, text);
       if (!isFailoverStatus(upstream.status)) {
-        return { kind: 'failure_response', status: upstream.status, info };
+        return { kind: 'failure_response', status: upstream.status, info, rateHeaders };
       }
-      return { kind: 'retry', status: upstream.status, error: `HTTP ${upstream.status}：${info.message}` };
+      return { kind: 'retry', status: upstream.status, rateHeaders, error: `HTTP ${upstream.status}：${info.message}` };
     }
 
     const contentType = (upstream.headers.get('content-type') ?? '').toLowerCase();
@@ -251,7 +254,7 @@ async function runAttempt(
 
     if (treatAsStream) {
       if (!upstream.body) {
-        return { kind: 'retry', status: upstream.status, error: '上游返回了空的流式响应' };
+        return { kind: 'retry', status: upstream.status, rateHeaders, error: '上游返回了空的流式响应' };
       }
 
       res.status(200);
@@ -398,7 +401,7 @@ async function runAttempt(
       if (abortReason === 'timeout') {
         return { kind: 'retry', status: null, timeout: true, error: `读取上游响应超时（${timeoutMs}ms）` };
       }
-      return { kind: 'retry', status: upstream.status, error: `读取上游响应失败：${cleanError(errorMessage(error), 300)}` };
+      return { kind: 'retry', status: upstream.status, rateHeaders, error: `读取上游响应失败：${cleanError(errorMessage(error), 300)}` };
     }
     clearTimer();
     if (abortReason === 'client') return { kind: 'client_abort' };
@@ -407,7 +410,7 @@ async function runAttempt(
     try {
       json = JSON.parse(text);
     } catch {
-      return { kind: 'retry', status: upstream.status, error: '上游返回了无法解析的非 JSON 响应' };
+      return { kind: 'retry', status: upstream.status, rateHeaders, error: '上游返回了无法解析的非 JSON 响应' };
     }
 
     if (
@@ -418,7 +421,7 @@ async function runAttempt(
       !(json as Record<string, unknown>).data
     ) {
       const info = normalizeUpstreamError(providerType, upstream.status || 502, text);
-      return { kind: 'retry', status: upstream.status || 502, error: `上游在响应体中返回错误：${info.message}` };
+      return { kind: 'retry', status: upstream.status || 502, rateHeaders, error: `上游在响应体中返回错误：${info.message}` };
     }
 
     if (clientAnthropic) {
@@ -427,7 +430,7 @@ async function runAttempt(
         try {
           anthroOutput = openAIResponseToAnthropic(json, ctx.model.name);
         } catch (error) {
-          return { kind: 'retry', status: upstream.status, error: `响应转换为 Anthropic 格式失败：${cleanError(errorMessage(error), 300)}` };
+          return { kind: 'retry', status: upstream.status, rateHeaders, error: `响应转换为 Anthropic 格式失败：${cleanError(errorMessage(error), 300)}` };
         }
       }
       const anthroUsage = providerType === 'anthropic' ? extractAnthropicUsage(json) : extractOpenAIUsage(json);
@@ -447,7 +450,7 @@ async function runAttempt(
       try {
         output = anthropicResponseToOpenAI(json, candidate.route.upstream_model);
       } catch (error) {
-        return { kind: 'retry', status: upstream.status, error: `上游响应转换失败：${cleanError(errorMessage(error), 300)}` };
+        return { kind: 'retry', status: upstream.status, rateHeaders, error: `上游响应转换失败：${cleanError(errorMessage(error), 300)}` };
       }
     }
 
@@ -828,6 +831,7 @@ export async function dispatchRequest(
         result.status,
         result.error,
         consecutive,
+        result.rateHeaders,
       );
       if (degraded) degradedProviders.add(candidate.provider.id);
     } finally {

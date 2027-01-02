@@ -24,6 +24,7 @@ import type {
 } from './db.js';
 import { findPresetPrice, resolvePrice, toEffectivePrice } from './pricing.js';
 import type { OpenRouterCatalog } from './openrouter-pricing.js';
+import { parseRateLimitSnapshotJson, rateLimitSnapshotToDto } from './gateway/quota-limits.js';
 import {
   buildProviderProbe,
   extractRemoteModelIds,
@@ -401,8 +402,9 @@ function providerDto(
   const totalRoutesCount = routeIds ? routeIds.length : null;
   const tps24h = tpsSummary(provider24hRow);
   const cache24h = cacheSummary(provider24hRow);
-  const intervalMs =
-    (row.probe_failures ?? 0) === 0
+  const intervalMs = row.next_probe_at
+    ? Math.max(0, row.next_probe_at - Date.now())
+    : (row.probe_failures ?? 0) === 0
       ? deps.config.recoveryProbeInitialMs
       : deps.recovery.backoffIntervalMs(row.probe_failures);
   return {
@@ -426,6 +428,7 @@ function providerDto(
     tps24h: tps24h.tps,
     tpsSamples24h: tps24h.tpsSamples,
     avgTtftMs24h: tps24h.avgTtftMs,
+    rateLimits: rateLimitSnapshotToDto(parseRateLimitSnapshotJson(row.rate_limit_snapshot)),
     cachedTokens24h: cache24h.cachedTokens,
     cacheWriteTokens24h: cache24h.cacheWriteTokens,
     cacheHitRate24h: cache24h.cacheHitRate,
@@ -441,6 +444,8 @@ function providerDto(
       intervalMs: degraded ? intervalMs : null,
       lastRecoveredAt: iso(row.last_recovered_at ?? null),
       recoveryCount: row.recovery_count ?? 0,
+      quotaWindow: (row.quota_window === '5h' || row.quota_window === '7d') ? row.quota_window : null,
+      quotaResetAt: iso(row.quota_reset_at ?? null),
     },
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),

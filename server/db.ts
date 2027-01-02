@@ -28,6 +28,9 @@ export interface ProviderRow {
   degraded_at: number | null;
   degrade_reason: string | null;
   degrade_kind: DegradeKind | null;
+  quota_window: string | null;
+  quota_reset_at: number | null;
+  rate_limit_snapshot: string | null;
   probe_failures: number;
   next_probe_at: number | null;
   last_probe_at: number | null;
@@ -142,6 +145,9 @@ CREATE TABLE IF NOT EXISTS providers (
   degraded_at INTEGER,
   degrade_reason TEXT,
   degrade_kind TEXT CHECK (degrade_kind IN ('auth', 'rate_limit', 'upstream', 'manual') OR degrade_kind IS NULL),
+  quota_window TEXT,
+  quota_reset_at INTEGER,
+  rate_limit_snapshot TEXT,
   probe_failures INTEGER NOT NULL DEFAULT 0,
   next_probe_at INTEGER,
   last_probe_at INTEGER,
@@ -276,6 +282,9 @@ export class Store {
       ['degraded_at', 'INTEGER'],
       ['degrade_reason', 'TEXT'],
       ['degrade_kind', 'TEXT'],
+      ['quota_window', 'TEXT'],
+      ['quota_reset_at', 'INTEGER'],
+      ['rate_limit_snapshot', 'TEXT'],
       ['probe_failures', 'INTEGER NOT NULL DEFAULT 0'],
       ['next_probe_at', 'INTEGER'],
       ['last_probe_at', 'INTEGER'],

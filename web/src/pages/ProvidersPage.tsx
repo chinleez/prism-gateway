@@ -30,7 +30,7 @@ import {
   Toggle,
   cn,
 } from '../components/ui';
-import { PROVIDER_TYPE_LABEL, formatCompact, formatLatency, formatPercent, formatRelative, formatTimeout } from '../format';
+import { PROVIDER_TYPE_LABEL, formatCompact, formatHumanDuration, formatLatency, formatPercent, formatRelative, formatShortReset, formatTimeout } from '../format';
 import { useNow } from '../hooks';
 import type { DegradeKind, Provider, ProviderInput, ProviderTestResult, ProviderType } from '../types';
 
@@ -742,6 +742,43 @@ export default function ProvidersPage() {
                     </div>
                   )}
 
+                  {provider.rateLimits && (provider.rateLimits.fiveHour || provider.rateLimits.sevenDay) && (
+                    <div className="mx-5 mt-2 space-y-2 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-2.5 text-[11px]">
+                      {([
+                        ['5h 窗口额度', provider.rateLimits.fiveHour],
+                        ['7天周额度', provider.rateLimits.sevenDay],
+                      ] as const).map(([label, stat]) =>
+                        stat ? (
+                          <div key={label}>
+                            <div className="flex items-center justify-between text-slate-400">
+                              <span>{label}</span>
+                              <span
+                                className={cn(
+                                  'font-mono font-semibold tabular-nums',
+                                  stat.usedPercent >= 95 ? 'text-rose-300' : stat.usedPercent >= 70 ? 'text-amber-300' : 'text-emerald-300',
+                                )}
+                              >
+                                {Math.round(stat.usedPercent)}%
+                              </span>
+                            </div>
+                            <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-white/[0.07]">
+                              <div
+                                className={cn(
+                                  'h-full rounded-full',
+                                  stat.usedPercent >= 95 ? 'bg-rose-400' : stat.usedPercent >= 70 ? 'bg-amber-400' : 'bg-emerald-400',
+                                )}
+                                style={{ width: `${Math.min(100, Math.max(3, stat.usedPercent))}%` }}
+                              />
+                            </div>
+                            <div className="mt-0.5 text-[10px] text-slate-500">
+                              {stat.resetAt ? `${formatShortReset(stat.resetAt)} 重置` : '上游未报重置时间'}
+                            </div>
+                          </div>
+                        ) : null,
+                      )}
+                    </div>
+                  )}
+
                   {provider.extraHeaderNames.length > 0 && (
                     <div className="mt-3 flex flex-wrap items-center gap-1.5 px-5">
                       <span className="text-[11px] text-slate-600">额外请求头</span>
@@ -760,9 +797,11 @@ export default function ProvidersPage() {
                           <ShieldAlert className="h-3.5 w-3.5 text-rose-300" />
                           已降级 · 暂停向其所有线路调度
                         </span>
-                        {deg.kind && (
+                        {deg.quotaWindow ? (
+                          <span className="badge badge-danger">{deg.quotaWindow === '5h' ? '5h 窗口已满' : '7天限额已满'}</span>
+                        ) : deg.kind ? (
                           <span className="badge badge-danger">{DEGRADE_KIND_LABEL[deg.kind]}</span>
-                        )}
+                        ) : null}
                       </div>
                       {deg.reason && (
                         <p className="mt-1.5 break-words text-[11.5px] leading-relaxed text-rose-100/70" title={deg.reason}>
@@ -778,12 +817,18 @@ export default function ProvidersPage() {
                           {probingNow || secondsLeft === null || secondsLeft === 0 ? (
                             <strong className="text-cyan-200">即将 / 正在检测…</strong>
                           ) : (
-                            <strong className="tabular-nums text-rose-100">{secondsLeft} 秒后</strong>
+                            <strong className="tabular-nums text-rose-100">
+                              {formatHumanDuration(secondsLeft * 1000)}后
+                            </strong>
                           )}
                         </span>
-                        {deg.intervalMs !== null && (
-                          <span className="text-rose-200/60">退避间隔 {formatTimeout(deg.intervalMs)}</span>
-                        )}
+                        {deg.quotaWindow ? (
+                          <span className="text-rose-200/85">
+                            {deg.quotaResetAt ? `预计 ${formatShortReset(deg.quotaResetAt)} 重置` : '按窗口额度恢复探活'}
+                          </span>
+                        ) : deg.intervalMs !== null ? (
+                          <span className="text-rose-200/60">间隔 {formatHumanDuration(deg.intervalMs)}</span>
+                        ) : null}
                       </div>
                       {deg.lastProbeResult && (
                         <p className="mt-1.5 break-words text-[11px] leading-relaxed text-slate-400" title={deg.lastProbeResult}>

@@ -20,6 +20,7 @@ import {
 } from './proxy.js';
 import { effectiveProviderType, type RouteCandidate } from './router.js';
 import { applyUpstreamSessionHeaders } from './session-headers.js';
+import { headersToRecord } from './quota-limits.js';
 import { extractOpenAIUsage, type Usage } from './sse.js';
 import {
   chatChunksToResponsesSse,
@@ -44,6 +45,7 @@ interface AttemptOutcome {
   streamError?: string | null;
   /** True when client response has already been written/finished and dispatcher can stop. */
   clientHandled: boolean;
+  rateHeaders?: Record<string, string>;
 }
 
 function buildOpenAIHeaders(provider: ResolvedProvider, accept: string): Record<string, string> {
@@ -118,6 +120,7 @@ function makeTimedFetch(
   fetchImpl?: import('./http-agent.js').UpstreamFetch,
   clientHeaders?: Record<string, string | string[] | undefined>,
   sessionSalt?: string,
+  onResponseHeaders?: (status: number, headers: Record<string, string>) => void,
 ) {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -145,6 +148,7 @@ function makeTimedFetch(
         const doFetch = fetchImpl ?? fetch;
         const finalHeaders = applyUpstreamSessionHeaders(url, headers, body, clientHeaders, sessionSalt ?? '');
         const res = await doFetch(url, { method: 'POST', headers: finalHeaders, body: JSON.stringify(body), signal: controller.signal });
+        onResponseHeaders?.(res.status, headersToRecord(res.headers));
         return res;
       } catch (error) {
         clear();
@@ -241,7 +245,7 @@ export async function dispatchResponses(
       }
 
       const timeoutMs = candidate.provider.timeout_ms || deps.config.upstreamTimeoutMs;
-      const timer = makeTimedFetch(timeoutMs, deps.fetchUpstream, ctx.req.headers, ctx.apiKey?.id ?? '');
+      const timer = makeTimedFetch(timeoutMs, deps.fetchUpstream, ctx.req.headers, ctx.apiKey?.id ?? '', (st, hdrs) => deps.recovery.observeUpstreamResponse(candidate.provider.id, st, hdrs));
       const onClose = () => {
         if (!ctx.res.writableEnded) timer.controller.abort();
       };
@@ -279,7 +283,7 @@ export async function dispatchResponses(
 
             deps.health.recordFailure(candidate.route.id, msg);
             const consecutive = deps.health.snapshot(candidate.route.id).failures;
-            const degraded = deps.recovery.recordUpstreamFailure(candidate.provider.id, outcome.statusCode, msg, consecutive);
+            const degraded = deps.recovery.recordUpstreamFailure(candidate.provider.id, outcome.statusCode, msg, consecutive, outcome.rateHeaders);
             if (degraded) degradedProviders.add(candidate.provider.id);
             lastError = {
               status: outcome.statusCode,
@@ -421,7 +425,7 @@ async function runResponsesMode(
       // Signal caller to bridge without retry error formatting or failure penalty.
       return { ...baseOut, statusCode: 404, success: false, usage: null, error: info.message, upstreamLatencyMs: Date.now() - started, firstTokenMs: null };
     }
-    return { ...baseOut, statusCode: res.status, success: false, usage: null, error: `HTTP ${res.status}：${info.message}`, upstreamLatencyMs: Date.now() - started, firstTokenMs: null };
+    return { ...baseOut, statusCode: res.status, rateHeaders: headersToRecord(res.headers), success: false, usage: null, error: `HTTP ${res.status}：${info.message}`, upstreamLatencyMs: Date.now() - started, firstTokenMs: null };
   }
 
   const wantsStream = ctx.stream && !compact;
@@ -675,7 +679,7 @@ export async function dispatchImagesGenerations(
       }
 
       const timeoutMs = candidate.provider.timeout_ms || deps.config.upstreamTimeoutMs;
-      const timer = makeTimedFetch(timeoutMs, deps.fetchUpstream, ctx.req.headers, ctx.apiKey?.id ?? '');
+      const timer = makeTimedFetch(timeoutMs, deps.fetchUpstream, ctx.req.headers, ctx.apiKey?.id ?? '', (st, hdrs) => deps.recovery.observeUpstreamResponse(candidate.provider.id, st, hdrs));
       const baseUrl = resolved.row.base_url
         .trim()
         .replace(/\/+$/, '')
@@ -695,7 +699,7 @@ export async function dispatchImagesGenerations(
           const msg = `HTTP ${res.status}：${info.message}`;
           deps.health.recordFailure(candidate.route.id, msg);
           const consecutive = deps.health.snapshot(candidate.route.id).failures;
-          if (deps.recovery.recordUpstreamFailure(candidate.provider.id, res.status, msg, consecutive)) {
+          if (deps.recovery.recordUpstreamFailure(candidate.provider.id, res.status, msg, consecutive, headersToRecord(res.headers))) {
             degradedProviders.add(candidate.provider.id);
           }
           lastError = { status: res.status, message: info.message };
