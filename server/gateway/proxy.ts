@@ -54,6 +54,7 @@ export interface GatewayDeps {
   health: HealthRegistry;
   recovery: AccountRecoveryManager;
   roundRobin: RoundRobinCounters;
+  affinity?: import('./router.js').SessionAffinityStore;
   inflight: InflightTracker;
   config: AppConfig;
   pricingCatalog?: OpenRouterCatalog;

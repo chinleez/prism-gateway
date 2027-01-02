@@ -46,6 +46,66 @@ export interface RouteCandidate {
 
 export type Rng = () => number;
 
+/** TTL for sticky routing entries: long enough to cover typical prompt-cache lifetimes (5-60 min). */
+const DEFAULT_AFFINITY_TTL_MS = 15 * 60 * 1000;
+const AFFINITY_MAX_ENTRIES = 20_000;
+
+/**
+ * Bounded in-memory session->route affinity map for sticky routing.
+ * Key = `${apiKeyId}:${modelId}:${sessionKey}`; value = route id last used by that session.
+ */
+export class SessionAffinityStore {
+  private readonly entries = new Map<string, { routeId: string; at: number }>();
+  constructor(private readonly ttlMs = DEFAULT_AFFINITY_TTL_MS) {}
+
+  get(key: string, now = Date.now()): string | null {
+    const hit = this.entries.get(key);
+    if (!hit) return null;
+    if (now - hit.at > this.ttlMs) {
+      this.entries.delete(key);
+      return null;
+    }
+    return hit.routeId;
+  }
+
+  set(key: string, routeId: string, now = Date.now()): void {
+    if (this.entries.size >= AFFINITY_MAX_ENTRIES) {
+      // Drop the oldest quarter to keep bounded memory without O(n) work every write.
+      const drop = Math.max(1, Math.floor(AFFINITY_MAX_ENTRIES / 4));
+      const it = this.entries.keys();
+      for (let i = 0; i < drop; i++) {
+        const next = it.next();
+        if (next.done) break;
+        this.entries.delete(next.value);
+      }
+    }
+    this.entries.set(key, { routeId, at: now });
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+
+  /** Drops every sticky entry that points at a route (called when the route is edited/disabled/deleted). */
+  forgetRoute(routeId: string): void {
+    for (const [key, entry] of this.entries) {
+      if (entry.routeId === routeId) this.entries.delete(key);
+    }
+  }
+}
+
+/**
+ * Reorders candidates so an eligible sticky route (the one previously used by this session) is tried first.
+ * The sticky route is only promoted when it is a healthy (non-cooling-down) candidate; otherwise the
+ * original order (load balancing + failover chain) is returned unchanged.
+ */
+export function applySessionAffinity(candidates: RouteCandidate[], stickyRouteId: string | null): RouteCandidate[] {
+  if (!stickyRouteId || candidates.length < 2) return candidates;
+  const idx = candidates.findIndex((c) => c.route.id === stickyRouteId && !c.coolingDown);
+  if (idx <= 0) return candidates;
+  return [candidates[idx], ...candidates.slice(0, idx), ...candidates.slice(idx + 1)];
+}
+
 /** Effective upstream wire protocol for a route (route override > provider type). */
 export function effectiveProviderType(
   route: { upstream_format?: string | null },

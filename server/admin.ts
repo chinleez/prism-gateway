@@ -54,6 +54,7 @@ export interface AdminDeps {
   recovery: AccountRecoveryManager;
   updates: UpdateManager;
   roundRobin: RoundRobinCounters;
+  affinity?: import('./gateway/router.js').SessionAffinityStore;
   inflight: InflightTracker;
   config: AppConfig;
   pricingCatalog?: OpenRouterCatalog;
@@ -1490,6 +1491,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
     health.reset(existing.id);
     deps.roundRobin.reset(existing.model_id);
     if (nextModelId !== existing.model_id) deps.roundRobin.reset(nextModelId);
+    deps.affinity?.forgetRoute(existing.id);
     const updated = getRouteOrThrow(existing.id);
     res.json(routeDto(updated, provider, health.snapshot(updated.id), deps.inflight.count(updated.id)));
   });
@@ -1498,6 +1500,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
     const existing = getRouteOrThrow(req.params.id);
     health.reset(existing.id);
     deps.roundRobin.reset(existing.model_id);
+    deps.affinity?.forgetRoute(existing.id);
     store.run('DELETE FROM routes WHERE id = ?', existing.id);
     res.json({ ok: true });
   });

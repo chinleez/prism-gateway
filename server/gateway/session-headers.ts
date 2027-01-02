@@ -96,6 +96,39 @@ export function resolveCommandCodeSessionId(
   return randomUUID();
 }
 
+/**
+ * Stable per-conversation key for sticky routing (affinity), independent of upstream host.
+ * Order: client session headers -> body prompt_cache_key -> previous_response_id ->
+ * metadata.user_id -> user.
+ * Only identifiers explicitly tied to a conversation/user are used: anonymous requests without
+ * any of these return null so plain round-robin load balancing is not skewed by identical prompts.
+ */
+export function deriveSessionKey(
+  body: unknown,
+  clientHeaders: Record<string, string | string[] | undefined> | undefined,
+  salt = '',
+): string | null {
+  for (const name of SESSION_HEADER_CANDIDATES) {
+    const val = readHeader(clientHeaders, name);
+    if (val) return `h:${toAsciiSessionId(val, salt)}`;
+  }
+  if (body && typeof body === 'object' && !Array.isArray(body)) {
+    const rec = body as Record<string, unknown>;
+    if (typeof rec.prompt_cache_key === 'string' && rec.prompt_cache_key.trim()) {
+      return `k:${toAsciiSessionId(rec.prompt_cache_key, salt)}`;
+    }
+    if (typeof rec.previous_response_id === 'string' && rec.previous_response_id.trim()) {
+      return `r:${toAsciiSessionId(rec.previous_response_id, salt)}`;
+    }
+    if (rec.metadata && typeof rec.metadata === 'object') {
+      const uid = (rec.metadata as Record<string, unknown>).user_id;
+      if (typeof uid === 'string' && uid.trim()) return `u:${toAsciiSessionId(uid, salt)}`;
+    }
+    if (typeof rec.user === 'string' && rec.user.trim()) return `u:${toAsciiSessionId(rec.user, salt)}`;
+  }
+  return null;
+}
+
 /** Adds CommandCode-Session-Id header for Command Code session-required endpoints. */
 export function applyUpstreamSessionHeaders(
   url: string,

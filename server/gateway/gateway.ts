@@ -5,7 +5,8 @@ import { errorMessage, sendOpenAIError } from '../http.js';
 import { dispatchRequest, logUnroutedFailure, type GatewayDeps } from './proxy.js';
 import { dispatchImagesGenerations, dispatchResponses } from './extra-endpoints.js';
 import { anthropicErrorTypeFromStatus, sendAnthropicError } from './openai-to-anthropic.js';
-import { effectiveStrategy, loadCandidates, orderCandidates } from './router.js';
+import { applySessionAffinity, effectiveStrategy, loadCandidates, orderCandidates, type RouteCandidate } from './router.js';
+import { deriveSessionKey } from './session-headers.js';
 
 const RATE_WINDOW_MS = 60_000;
 
@@ -23,6 +24,27 @@ function countDegradedLines(store: Store, modelId: string, providerType?: 'opena
 
 function degradedNoRouteMessage(modelName: string, count: number): string {
   return `模型 ${modelName} 可用的上游账号均处于降级保护状态（${count} 个账号异常或限流），已暂停向其调度请求；后台正在循环探活检测，恢复后将自动重新上线。`;
+}
+
+/** Applies sticky routing (session->route affinity) on top of the load-balanced order and remembers the chosen route. */
+function applyAffinity(
+  deps: GatewayDeps,
+  req: Request,
+  apiKey: ApiKeyRow,
+  model: ModelRow,
+  body: Record<string, unknown>,
+  ordered: RouteCandidate[],
+): RouteCandidate[] {
+  const store = deps.affinity;
+  if (!store || ordered.length === 0) return ordered;
+  // Priority mode is already sticky to the primary route; don't let a past failover pin traffic to a backup account.
+  if (effectiveStrategy(model) === 'priority') return ordered;
+  const key = deriveSessionKey(body, req.headers, apiKey.id);
+  if (!key) return ordered;
+  const mapKey = `${apiKey.id}:${model.id}:${key}`;
+  const reordered = applySessionAffinity(ordered, store.get(mapKey));
+  store.set(mapKey, reordered[0].route.id);
+  return reordered;
 }
 
 export function parseAllowedModels(raw: string | null): string[] {
@@ -341,7 +363,14 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
     }
 
     const start = effectiveStrategy(model) === 'round_robin' ? deps.roundRobin.next(model.id) : 0;
-    const ordered = orderCandidates(candidates, effectiveStrategy(model), start, Math.random, (id) => deps.inflight.count(id));
+    const ordered = applyAffinity(
+      deps,
+      req,
+      apiKey,
+      model,
+      payload,
+      orderCandidates(candidates, effectiveStrategy(model), start, Math.random, (id) => deps.inflight.count(id)),
+    );
     await dispatchRequest(
       deps,
       { req, res, endpoint: 'chat.completions', model, stream, body: payload, apiKey },
@@ -399,7 +428,14 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
     }
 
     const start = effectiveStrategy(model) === 'round_robin' ? deps.roundRobin.next(model.id) : 0;
-    const ordered = orderCandidates(eligible, effectiveStrategy(model), start, Math.random, (id) => deps.inflight.count(id));
+    const ordered = applyAffinity(
+      deps,
+      req,
+      apiKey,
+      model,
+      payload,
+      orderCandidates(eligible, effectiveStrategy(model), start, Math.random, (id) => deps.inflight.count(id)),
+    );
     await dispatchRequest(deps, { req, res, endpoint: 'embeddings', model, stream: false, body: payload, apiKey }, ordered);
   });
 
@@ -445,7 +481,14 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
     }
 
     const start = effectiveStrategy(model) === 'round_robin' ? deps.roundRobin.next(model.id) : 0;
-    const ordered = orderCandidates(candidates, effectiveStrategy(model), start, Math.random, (id) => deps.inflight.count(id));
+    const ordered = applyAffinity(
+      deps,
+      req,
+      apiKey,
+      model,
+      payload,
+      orderCandidates(candidates, effectiveStrategy(model), start, Math.random, (id) => deps.inflight.count(id)),
+    );
     await dispatchResponses(
       deps,
       { req, res, endpoint: 'responses', model, stream, body: payload, apiKey },
@@ -494,7 +537,14 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
     }
 
     const start = effectiveStrategy(model) === 'round_robin' ? deps.roundRobin.next(model.id) : 0;
-    const ordered = orderCandidates(eligible, effectiveStrategy(model), start, Math.random, (id) => deps.inflight.count(id));
+    const ordered = applyAffinity(
+      deps,
+      req,
+      apiKey,
+      model,
+      payload,
+      orderCandidates(eligible, effectiveStrategy(model), start, Math.random, (id) => deps.inflight.count(id)),
+    );
     const stream = payload.stream === true;
     await dispatchImagesGenerations(
       deps,
@@ -544,7 +594,14 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
     }
 
     const start = effectiveStrategy(model) === 'round_robin' ? deps.roundRobin.next(model.id) : 0;
-    const ordered = orderCandidates(candidates, effectiveStrategy(model), start, Math.random, (id) => deps.inflight.count(id));
+    const ordered = applyAffinity(
+      deps,
+      req,
+      apiKey,
+      model,
+      payload,
+      orderCandidates(candidates, effectiveStrategy(model), start, Math.random, (id) => deps.inflight.count(id)),
+    );
     await dispatchRequest(
       deps,
       { req, res, endpoint: 'messages', model, stream, body: payload, apiKey, clientFormat: 'anthropic' },

@@ -10,7 +10,7 @@ import { Store, type ProviderRow } from './db.js';
 import { createGatewayRouter } from './gateway/gateway.js';
 import { HealthRegistry } from './gateway/health.js';
 import { AccountRecoveryManager } from './gateway/recovery.js';
-import { InflightTracker, RoundRobinCounters } from './gateway/router.js';
+import { InflightTracker, RoundRobinCounters, SessionAffinityStore } from './gateway/router.js';
 import { OpenRouterCatalog } from './openrouter-pricing.js';
 import { createUpstreamHttp, type UpstreamFetch } from './gateway/http-agent.js';
 import { GatewayLookupCache } from './gateway/lookup-cache.js';
@@ -80,6 +80,7 @@ export function createApp(overrides: Partial<AppConfig> = {}): AppInstance {
   }
   const health = new HealthRegistry(config.breakerThreshold, config.breakerCooldownMs);
   const roundRobin = new RoundRobinCounters();
+  const affinity = new SessionAffinityStore();
   const inflight = new InflightTracker();
   const upstreamHttp = createUpstreamHttp();
   const lookupCache = new GatewayLookupCache();
@@ -107,7 +108,7 @@ export function createApp(overrides: Partial<AppConfig> = {}): AppInstance {
   const pricingCatalog = new OpenRouterCatalog(store);
   const statsVersion = { value: 0 };
   const upstreamHttpRef: { fetch: UpstreamFetch; close: () => void } = { fetch: (url, init) => upstreamHttp.fetch(url, init), close: upstreamHttp.close };
-  const deps = { store, box, health, roundRobin, inflight, recovery, updates, config, pricingCatalog, fetchUpstream: (url: string, init?: RequestInit) => upstreamHttpRef.fetch(url, init), lookupCache, statsVersion };
+  const deps = { store, box, health, roundRobin, affinity, inflight, recovery, updates, config, pricingCatalog, fetchUpstream: (url: string, init?: RequestInit) => upstreamHttpRef.fetch(url, init), lookupCache, statsVersion };
 
   // Background OpenRouter catalog auto-sync (stale > 24h), silent offline fallback to cached snapshot.
   let priceSyncTimer: ReturnType<typeof setInterval> | null = null;
