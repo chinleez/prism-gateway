@@ -86,6 +86,7 @@ export interface AnthropicRequestPayload {
   tools?: unknown[];
   tool_choice?: Json;
   metadata?: Json;
+  thinking?: { type: 'enabled'; budget_tokens: number } | { type: 'disabled' };
 }
 
 /** Converts an OpenAI Chat Completions request into an Anthropic Messages request. */
@@ -223,7 +224,53 @@ export function openAIToAnthropic(body: Json, upstreamModel: string, stream: boo
     }
   }
 
+  applyReasoningEffortToAnthropic(body, payload);
   return payload;
+}
+
+const ANTHROPIC_EFFORT_TABLE: Record<string, { budget: number; minMaxTokens: number }> = {
+  minimal: { budget: 1024, minMaxTokens: 2048 },
+  low: { budget: 2048, minMaxTokens: 4096 },
+  medium: { budget: 4096, minMaxTokens: 8192 },
+  high: { budget: 8192, minMaxTokens: 16384 },
+  xhigh: { budget: 16384, minMaxTokens: 32768 },
+};
+
+/** Maps OpenAI reasoning_effort / reasoning.effort (or explicit budget) onto Anthropic thinking blocks safely. */
+function applyReasoningEffortToAnthropic(body: Json, payload: AnthropicRequestPayload): void {
+  const reasoningObj = isRecord(body.reasoning) ? body.reasoning : undefined;
+  const effortRaw = typeof body.reasoning_effort === 'string' ? body.reasoning_effort : typeof reasoningObj?.effort === 'string' ? reasoningObj.effort : '';
+  const effort = effortRaw.trim().toLowerCase();
+
+  const explicitBudgetRaw = reasoningObj?.budget_tokens ?? reasoningObj?.max_tokens ?? (typeof body.thinking_budget === 'number' ? body.thinking_budget : undefined);
+  const explicitBudget = typeof explicitBudgetRaw === 'number' && Number.isFinite(explicitBudgetRaw) && explicitBudgetRaw > 0 ? explicitBudgetRaw : null;
+
+  if (explicitBudget === null && !effort) return; // nothing requested: leave payload unchanged
+  if (effort === 'none' && explicitBudget === null) {
+    payload.thinking = { type: 'disabled' };
+    return;
+  }
+  if (effort && !(effort in ANTHROPIC_EFFORT_TABLE) && explicitBudget === null) return; // unknown effort: leave unchanged
+
+  const entry = ANTHROPIC_EFFORT_TABLE[effort];
+  const maxExplicitlyProvided =
+    (typeof body.max_completion_tokens === 'number' && Number.isFinite(body.max_completion_tokens) && body.max_completion_tokens >= 1) ||
+    (typeof body.max_tokens === 'number' && Number.isFinite(body.max_tokens) && body.max_tokens >= 1);
+
+  let budget = explicitBudget !== null
+    ? Math.max(1024, Math.round(explicitBudget / 1024) * 1024)
+    : entry.budget;
+  let maxTokens = maxExplicitlyProvided ? payload.max_tokens : entry ? entry.minMaxTokens : payload.max_tokens;
+
+  // Anthropic constraints: budget_tokens >= 1024 and max_tokens > budget_tokens.
+  maxTokens = Math.min(128_000, Math.max(maxTokens, budget + 2048));
+  if (maxTokens <= budget) budget = Math.max(1024, maxTokens - 1024);
+
+  payload.max_tokens = maxTokens;
+  payload.thinking = { type: 'enabled', budget_tokens: budget };
+  // Anthropic rejects temperature != 1 and non-default top_p when thinking is enabled.
+  delete payload.temperature;
+  delete payload.top_p;
 }
 
 export function mapStopReason(reason: unknown): 'stop' | 'length' | 'tool_calls' | 'content_filter' {

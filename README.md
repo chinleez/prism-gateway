@@ -6,7 +6,7 @@ GitHub：<https://github.com/chinleez/prism-gateway> · License：MIT
 ## 功能一览
 
 - **四种协议入口**：OpenAI Chat（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`，给 Codex）、Anthropic 原生（`/v1/messages`，给 Claude Code）、图像与向量（`/v1/images/generations`、`/v1/embeddings`），外加 `/v1/models`（按请求头自动返回 OpenAI 或 Anthropic 格式）。
-- **跨协议调度**：同一个对外模型可绑多家上游线路；客户端用哪种格式，上游是哪种格式都可以，自动双向转换（工具调用、thinking、流式都支持）。
+- **跨协议调度**：同一个对外模型可绑多家上游线路；客户端用哪种格式，上游是哪种格式都可以，自动双向转换（工具调用、thinking、流式都支持，推理强度 `reasoning_effort` ↔ `thinking.budget_tokens` 双向映射）。
 - **可配置的一对多模型池与负载均衡**：一个对外模型名可绑定 N 条线路（每条线路独立配置供应商、上游模型名、权重、优先级、启停），所有对外协议自动路由。支持四种模式：`priority` 主备、`balanceMode` 池化负载均衡（`自适应均衡（最少在途）`、`按权重均衡`、`轮询均衡`）。「模型与线路」页支持开启/切换负载均衡、一键「收拢合并模型」（多模型合并为一个并去重、密钥白名单同步）、线路迁移归属；批量导入也可指定统一对外模型名直接收拢成一对多。
 - **5h / 7天订阅额度窗口自适应**：自动识别 Anthropic 统一限流头、Codex `x-codex-*` 窗口头、`Retry-After` 及错误文案中的 5h/7d 限额；命中后账号暂停调度并故障转移到其它账号，下次探活排在窗口重置之后（无重置信息时 5h/7d 分别 15/60 分钟兜底，不空打上游），供应商卡片展示 5h/7d 额度进度与重置时间。
 - **Command Code 等强制会话头/多端点上游支持**：自动注入与透传 `CommandCode-Session-Id`（兼容 Codex `session-id`、OpenCode `x-session-id`、Claude Code 会话头，缺省按会话内容生成稳定 ID）；导入时按 `supported_endpoints` 自动为 Claude 等模型分配 `Anthropic /messages` 上游协议（客户端 OpenAI/Anthropic 调用自动互转），线路表单也可手动覆盖「上游接口协议」，Responses 遇端点不支持自动回退 Chat 桥接。

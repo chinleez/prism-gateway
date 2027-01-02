@@ -277,6 +277,22 @@ export function anthropicToOpenAIRequest(body: Json, upstreamModel: string, stre
   if (isRecord(body.metadata) && typeof body.metadata.user_id === 'string') {
     payload.user = body.metadata.user_id;
   }
+  // Map Anthropic thinking budget / effort config to OpenAI reasoning_effort for OpenAI-family upstreams.
+  const thinking = isRecord(body.thinking) ? body.thinking : null;
+  const outCfg = isRecord(body.output_config) ? body.output_config : null;
+  if (outCfg && typeof outCfg.effort === 'string') {
+    const eff = outCfg.effort.trim().toLowerCase();
+    if (eff === 'low' || eff === 'medium' || eff === 'high') payload.reasoning_effort = eff;
+    else if (eff === 'max') payload.reasoning_effort = 'high';
+  }
+  if (thinking && thinking.type === 'enabled') {
+    const b = typeof thinking.budget_tokens === 'number' && Number.isFinite(thinking.budget_tokens) ? thinking.budget_tokens : 0;
+    if (b > 0) payload.reasoning_effort = b <= 2048 ? 'low' : b <= 8192 ? 'medium' : 'high';
+  } else if (thinking && thinking.type === 'disabled' && payload.reasoning_effort === undefined) {
+    // 'low' is universally supported on OpenAI reasoning models ('none' is rejected by o3/o4-mini).
+    payload.reasoning_effort = 'low';
+  }
+
   if (stream) payload.stream_options = { include_usage: true };
   return payload;
 }
