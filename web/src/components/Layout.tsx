@@ -158,6 +158,8 @@ export default function Layout() {
     updateAvailable: boolean | null;
   } | null>(null);
 
+  const currentVersion = updateSummary?.version || __APP_VERSION__;
+
   const handleUpdateStatus = useCallback((next: UpdateStatus) => {
     setUpdateSummary({
       version: next.version,
@@ -253,7 +255,7 @@ export default function Layout() {
         <div className="relative flex items-center justify-between px-5 pb-2 pt-3">
           <span className="text-[10px] font-medium uppercase tracking-[0.18em] text-slate-600">工作台</span>
           <span className="rounded-full border border-white/[0.07] bg-white/[0.02] px-1.5 py-0.5 font-mono text-[9px] text-slate-500">
-            v0.1
+            v{currentVersion}
           </span>
         </div>
         <nav className="scroll-thin relative flex-1 space-y-1 overflow-y-auto px-3">
@@ -288,7 +290,7 @@ export default function Layout() {
           >
             <span className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-slate-400">
               <GitBranch className="h-3.5 w-3.5 shrink-0 text-violet-300/80" />
-              <span className="font-mono">v{updateSummary?.version ?? '0.2.0'}</span>
+              <span className="font-mono">v{currentVersion}</span>
               {updateSummary?.commit && (
                 <span className="font-mono text-[10px] text-slate-600">· {updateSummary.commit}</span>
               )}

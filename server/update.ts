@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { errorMessage, HttpError } from './http.js';
+import { computeAutoVersionFromGit, parseCommitCountFromLink, versionFromBaseAndCount } from './version.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -156,6 +157,8 @@ export class UpdateManager {
   }
 
   private readVersionFromDisk(dir: string): string {
+    const autoVersion = computeAutoVersionFromGit(dir);
+    if (autoVersion) return autoVersion;
     try {
       const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as { version?: string };
       return pkg.version || '0.0.0';
@@ -378,7 +381,9 @@ export class UpdateManager {
         }
         let latestVersion: string | null = null;
         try {
-          latestVersion = pkgOut ? (JSON.parse(pkgOut) as { version?: string }).version ?? null : null;
+          const pkgVersion = pkgOut ? (JSON.parse(pkgOut) as { version?: string }).version ?? null : null;
+          const remoteCount = Number.parseInt((await this.git(['rev-list', '--count', latestFull])).trim(), 10);
+          latestVersion = remoteCount > 0 ? versionFromBaseAndCount(pkgVersion, remoteCount) : pkgVersion;
         } catch {
           latestVersion = null;
         }
@@ -454,12 +459,16 @@ export class UpdateManager {
     };
     if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
 
-    const [commitRes, pkgRes] = await Promise.all([
+    const [commitRes, pkgRes, listRes] = await Promise.all([
       fetch(`https://api.github.com/repos/${this.repo}/commits/${encodeURIComponent(branch)}`, {
         headers,
         signal: AbortSignal.timeout(12_000),
       }),
       fetch(`https://raw.githubusercontent.com/${this.repo}/${encodeURIComponent(branch)}/package.json`, {
+        signal: AbortSignal.timeout(10_000),
+      }).catch(() => null),
+      fetch(`https://api.github.com/repos/${this.repo}/commits?sha=${encodeURIComponent(branch)}&per_page=1`, {
+        headers,
         signal: AbortSignal.timeout(10_000),
       }).catch(() => null),
     ]);
@@ -473,13 +482,19 @@ export class UpdateManager {
       commit?: { message?: string; committer?: { date?: string }; author?: { date?: string } };
     };
     const latestFull = commitJson.sha ?? null;
-    let latestVersion: string | null = null;
+    let pkgVersion: string | null = null;
     if (pkgRes && pkgRes.ok) {
       try {
-        latestVersion = ((await pkgRes.json()) as { version?: string }).version ?? null;
+        pkgVersion = ((await pkgRes.json()) as { version?: string }).version ?? null;
       } catch {
-        latestVersion = null;
+        pkgVersion = null;
       }
+    }
+    let latestVersion: string | null = pkgVersion;
+    if (listRes && listRes.ok) {
+      const linkHeader = listRes.headers.get('link');
+      const count = linkHeader ? parseCommitCountFromLink(linkHeader) : 1;
+      if (count && count > 0) latestVersion = versionFromBaseAndCount(pkgVersion, count);
     }
 
     let updateAvailable: boolean | null = null;

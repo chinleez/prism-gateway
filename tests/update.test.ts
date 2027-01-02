@@ -94,7 +94,7 @@ describe('UpdateManager with local git origin', () => {
     expect(first.source).toBe('git');
     expect(first.updateAvailable).toBe(false);
     expect(first.behindCount).toBe(0);
-    expect(first.version).toBe('0.1.0');
+    expect(first.version).toBe('0.1.1');
     expect(first.currentCommit).toBe(first.latestCommit);
 
     // Push a new release to the "GitHub" origin.
@@ -110,7 +110,7 @@ describe('UpdateManager with local git origin', () => {
     expect(fresh.updateAvailable).toBe(true);
     expect(fresh.behindCount).toBe(1);
     expect(fresh.aheadCount).toBe(0);
-    expect(fresh.latestVersion).toBe('0.2.0');
+    expect(fresh.latestVersion).toBe('0.2.2');
     expect(fresh.latestCommitMessage).toBe('release 0.2.0');
 
     // Run the pull + build job.
@@ -133,7 +133,7 @@ describe('UpdateManager with local git origin', () => {
     const after = await manager.checkStatus(true);
     expect(after.updateAvailable).toBe(false);
     expect(after.behindCount).toBe(0);
-    expect(after.version).toBe('0.2.0');
+    expect(after.version).toBe('0.2.2');
   });
 
   it('refuses to overwrite local uncommitted changes', async () => {
@@ -179,7 +179,7 @@ describe('Admin update HTTP endpoints', () => {
     await app.login();
     const st = await app.admin('GET', '/update/status?force=1');
     expect(st.status).toBe(200);
-    expect(st.data).toMatchObject({ isGitRepo: true, canPull: true, updateAvailable: false, version: '0.1.0' });
+    expect(st.data).toMatchObject({ isGitRepo: true, canPull: true, updateAvailable: false, version: '0.1.1' });
     expect(st.data.job.state).toBe('idle');
 
     await fx.seedPush('0.4.0');

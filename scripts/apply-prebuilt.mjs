@@ -134,7 +134,7 @@ async function main() {
 
       // Keep scripts used for restart/update fresh.
       fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
-      for (const rel of ['scripts/restart-server.mjs', 'scripts/update.mjs', 'scripts/apply-prebuilt.mjs', 'scripts/write-build-info.mjs']) {
+      for (const rel of ['scripts/restart-server.mjs', 'scripts/update.mjs', 'scripts/apply-prebuilt.mjs', 'scripts/write-build-info.mjs', 'scripts/version.mjs']) {
         const src = path.join(extractDir, rel);
         if (fs.existsSync(src)) fs.copyFileSync(src, path.join(dir, rel));
       }

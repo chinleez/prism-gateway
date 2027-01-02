@@ -4,9 +4,9 @@ import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { computeAutoVersion } from './version.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 
 let commit = process.env.BUILD_COMMIT || process.env.GITHUB_SHA || '';
 if (!commit) {
@@ -18,7 +18,7 @@ if (!commit) {
 }
 
 const info = {
-  version: pkg.version || '0.0.0',
+  version: computeAutoVersion(root),
   commit: commit || 'unknown',
   shortCommit: commit && commit !== 'unknown' ? commit.slice(0, 7) : 'unknown',
   builtAt: new Date().toISOString(),

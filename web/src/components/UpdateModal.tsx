@@ -221,7 +221,7 @@ export default function UpdateModal({ open, onClose, onStatusLoaded }: Props) {
               上次检查：{status?.checkedAt ? formatRelative(status.checkedAt) : '尚未检查'}
             </span>
             {status?.source && (
-              <span>来源：{status.source === 'git' ? 'git fetch 比对' : 'GitHub API'}</span>
+              <span>来源：{status.source === 'git' ? 'git fetch 比对' : status.source === 'release' ? '预构建 Release' : 'GitHub API'}</span>
             )}
           </div>
         </div>

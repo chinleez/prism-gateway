@@ -40,7 +40,7 @@ export interface UpdateStatus {
   aheadCount: number | null;
   dirtyWorkingTree: boolean | null;
   checkedAt: string | null;
-  source: 'git' | 'github-api' | null;
+  source: 'git' | 'github-api' | 'release' | null;
   error: string | null;
   job: UpdateJob;
 }
