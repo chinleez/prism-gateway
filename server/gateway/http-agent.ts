@@ -1,11 +1,11 @@
-import { Agent } from 'undici';
+import { Agent, fetch as undiciFetch } from 'undici';
 
 export type UpstreamFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
 /**
  * Creates a per-AppInstance HTTP keep-alive client for provider-bound requests.
- * Keeps idle HTTPS connections warm across interactive turns instead of re-handshaking
- * after Node's default ~4s idle close.
+ * Uses npm undici's own fetch together with its own Agent so it is independent of
+ * the Node runtime's internal bundled undici version (Node 24 CI vs Node 26 local).
  */
 export function createUpstreamHttp(): { fetch: UpstreamFetch; close: () => void } {
   const agent = new Agent({
@@ -16,7 +16,7 @@ export function createUpstreamHttp(): { fetch: UpstreamFetch; close: () => void 
     pipelining: 1,
   });
   const doFetch: UpstreamFetch = (url, init = {}) =>
-    fetch(url, { ...init, dispatcher: agent } as RequestInit);
+    undiciFetch(url, { ...init, dispatcher: agent } as Parameters<typeof undiciFetch>[1]) as unknown as Promise<Response>;
   return {
     fetch: doFetch,
     close: () => {
