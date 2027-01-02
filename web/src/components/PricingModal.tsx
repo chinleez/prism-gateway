@@ -43,9 +43,11 @@ export default function PricingModal({ model, onClose, onSaved }: Props) {
     setPresetHint(
       m.effectivePrice
         ? m.effectivePrice.source === 'custom'
-          ? '当前使用自定义单价'
-          : `当前按内置参考价计费（匹配规则：${m.effectivePrice.matchedBy}）`
-        : '未匹配到内置参考价，当前请求不计入费用；可手动填写下方单价。',
+          ? '当前使用手动自定义单价（优先级最高，不会随自动同步改变）'
+          : m.effectivePrice.source === 'openrouter'
+            ? `当前使用 OpenRouter 实时价目（匹配模型：${m.effectivePrice.matchedBy}）`
+            : `未在 OpenRouter 匹配到该模型，当前按内置兜底参考价计费（可能与现价不同，规则：${m.effectivePrice.matchedBy}）`
+        : '未匹配到价格，当前请求不计入费用；可手动填写下方单价。',
     );
     setBusy(false);
     setErrors({});
@@ -75,16 +77,20 @@ export default function PricingModal({ model, onClose, onSaved }: Props) {
     return Number.isFinite(n) ? n : NaN;
   };
 
-  const applyLookupResult = (match: { matchedBy: string; price: { input: number; output: number; cacheRead: number; cacheWrite: number } } | null) => {
+  const applyLookupResult = (match: { source?: 'openrouter' | 'preset'; matchedBy: string; price: { input: number; output: number; cacheRead: number; cacheWrite: number } } | null) => {
     if (!match) {
-      toast('内置参考价库中没有找到匹配的模型，请手动填写单价。', 'info');
+      toast('OpenRouter 与内置参考价都没有匹配到该模型，请手动填写单价。', 'info');
       return false;
     }
     setPriceInput(numToStr(match.price.input));
     setPriceOutput(numToStr(match.price.output));
     setPriceCacheRead(numToStr(match.price.cacheRead));
     setPriceCacheWrite(numToStr(match.price.cacheWrite));
-    setPresetHint(`已填入参考价（匹配规则：${match.matchedBy}），点击「保存单价」后生效。`);
+    setPresetHint(
+      match.source === 'openrouter'
+        ? `已从 OpenRouter 实时价目填入（来源模型：${match.matchedBy}），点击「保存单价」后作为自定义单价固定生效。`
+        : `OpenRouter 未匹配到该模型，已填入内置兜底参考价（规则：${match.matchedBy}），请核对后再保存。`,
+    );
     setErrors({});
     return true;
   };
@@ -93,7 +99,15 @@ export default function PricingModal({ model, onClose, onSaved }: Props) {
     if (lookingUp) return;
     setLookingUp(true);
     try {
-      const res = await adminApi.lookupPricePreset({ name: model.name, upstream: matchUpstream });
+      let res = await adminApi.lookupPricePreset({ name: model.name, upstream: matchUpstream });
+      if (res.match?.source !== 'openrouter') {
+        try {
+          await adminApi.syncOpenRouterPrices();
+          res = await adminApi.lookupPricePreset({ name: model.name, upstream: matchUpstream });
+        } catch {
+          // Keep offline fallback if sync failed.
+        }
+      }
       applyLookupResult(res.match);
     } catch (error) {
       toast(getErrorMessage(error), 'error');
@@ -113,7 +127,7 @@ export default function PricingModal({ model, onClose, onSaved }: Props) {
       setBusy(true);
       try {
         await adminApi.updateModel(model.id, { priceInput: null, priceOutput: null, priceCacheRead: null, priceCacheWrite: null });
-        toast(`已恢复「${model.name}」按内置参考价自动计费`, 'success');
+        toast(`已恢复「${model.name}」自动价格（优先 OpenRouter 实时价目）`, 'success');
         onSaved();
         onClose();
       } catch (error) {
@@ -157,7 +171,7 @@ export default function PricingModal({ model, onClose, onSaved }: Props) {
     setBusy(true);
     try {
       await adminApi.updateModel(model.id, { priceInput: null, priceOutput: null, priceCacheRead: null, priceCacheWrite: null });
-      toast(`「${model.name}」已恢复自动匹配参考价，仅对之后的请求生效`, 'success');
+      toast(`「${model.name}」已恢复自动价格（优先 OpenRouter 实时价目），仅对之后的请求生效`, 'success');
       onSaved();
       onClose();
     } catch (error) {
@@ -179,7 +193,7 @@ export default function PricingModal({ model, onClose, onSaved }: Props) {
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => void resetAuto()} disabled={busy}>
-            恢复自动匹配参考价
+            恢复自动价格
           </button>
           <div className="flex items-center gap-2">
             <button type="button" className="btn btn-secondary" onClick={onClose} disabled={busy}>
@@ -198,7 +212,7 @@ export default function PricingModal({ model, onClose, onSaved }: Props) {
           <div
             className={cn(
               'rounded-xl border px-3 py-2 text-xs leading-relaxed',
-              model.effectivePrice
+              model.effectivePrice && model.effectivePrice.source !== 'preset'
                 ? 'border-emerald-400/20 bg-emerald-400/[0.06] text-emerald-200/90'
                 : 'border-amber-400/25 bg-amber-400/[0.07] text-amber-100/90',
             )}
@@ -209,7 +223,7 @@ export default function PricingModal({ model, onClose, onSaved }: Props) {
 
         <div className="flex flex-wrap items-end gap-2 rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
           <div className="min-w-[200px] flex-1">
-            <div className="label">按内置参考价库匹配</div>
+            <div className="label">从 OpenRouter 实时价目匹配</div>
             <select className="select" value={matchUpstream} onChange={(e) => setMatchUpstream(e.target.value)}>
               <option value="">优先按上游模型名，其次对外模型名</option>
               {upstreamOptions.map((u) => (
@@ -221,7 +235,7 @@ export default function PricingModal({ model, onClose, onSaved }: Props) {
           </div>
           <button type="button" className="btn btn-secondary" onClick={() => void handleLookup()} disabled={lookingUp}>
             {lookingUp ? <Spinner className="h-3.5 w-3.5" /> : <Sparkles className="h-3.5 w-3.5" />}
-            填入参考价
+            拉取 OpenRouter 价格
           </button>
         </div>
 
@@ -280,7 +294,7 @@ export default function PricingModal({ model, onClose, onSaved }: Props) {
         )}
 
         <p className="text-[11.5px] leading-relaxed text-slate-500">
-          提示：四条输入与输出单价都留空保存即恢复「自动匹配参考价」。一对多负载池中若不同上游成本差异很大，可在不同对外模型上分别设置单价；费用按每条请求实际上报的 usage 逐笔计算。
+          提示：输入与输出单价都留空保存即清除手动单价，恢复自动价格（优先使用 OpenRouter 同步价目）。费用按每条请求实际上报的 usage 在记账时刻逐笔计算，手动保存单价不会影响已记账的历史请求。
         </p>
       </div>
     </Modal>

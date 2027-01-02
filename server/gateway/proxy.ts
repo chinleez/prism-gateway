@@ -39,6 +39,7 @@ import type { AccountRecoveryManager } from './recovery.js';
 import { orderCandidates, type InflightTracker, type RouteCandidate, type RoundRobinCounters } from './router.js';
 import { extractOpenAIUsage, OpenAIStreamTracker, sseData, type Usage } from './sse.js';
 import { computeUsageCostUsd, resolvePrice } from '../pricing.js';
+import type { OpenRouterCatalog } from '../openrouter-pricing.js';
 
 const MAX_ERROR_BODY = 64 * 1024;
 const MAX_JSON_BODY = 32 * 1024 * 1024;
@@ -51,6 +52,7 @@ export interface GatewayDeps {
   roundRobin: RoundRobinCounters;
   inflight: InflightTracker;
   config: AppConfig;
+  pricingCatalog?: OpenRouterCatalog;
 }
 
 export interface ProxyContext {
@@ -495,7 +497,7 @@ export function writeLog(deps: GatewayDeps, input: LogInput): void {
         'SELECT price_input, price_output, price_cache_read, price_cache_write FROM models WHERE name = ?',
         input.modelName,
       );
-      const price = resolvePrice(modelRow, input.upstreamModel, input.modelName);
+      const price = resolvePrice(modelRow, input.upstreamModel, input.modelName, deps.pricingCatalog);
       costUsd = computeUsageCostUsd(input.usage, price);
     }
     deps.store.insertLog({

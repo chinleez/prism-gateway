@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { hashPassword } from './crypto.js';
 import type { AppConfig } from './config.js';
 import { computeUsageCostUsd, resolvePrice } from './pricing.js';
+import { OpenRouterCatalog } from './openrouter-pricing.js';
 
 export type ProviderType = 'openai' | 'anthropic';
 export type RoutingStrategy = 'priority' | 'weighted' | 'round_robin';
@@ -306,12 +307,13 @@ export class Store {
     );
     if (rows.length === 0) return;
     const modelsByName = new Map(this.all<ModelRow>('SELECT * FROM models').map((m) => [m.name.toLowerCase(), m]));
+    const catalog = new OpenRouterCatalog(this);
     const stmt = this.db.prepare('UPDATE request_logs SET cost_usd = ? WHERE id = ? AND cost_usd IS NULL');
     this.db.exec('BEGIN');
     try {
       for (const row of rows) {
         const m = modelsByName.get(row.model.toLowerCase());
-        const price = resolvePrice(m, row.upstream_model, row.model);
+        const price = resolvePrice(m, row.upstream_model, row.model, catalog);
         const cost = computeUsageCostUsd(
           {
             prompt_tokens: row.prompt_tokens,

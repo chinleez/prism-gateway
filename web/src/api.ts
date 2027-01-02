@@ -9,6 +9,7 @@ import type {
   Model,
   ModelInput,
   ModelPriceInfo,
+  OpenRouterPriceStatus,
   Provider,
   ProviderInput,
   ProviderProbeResult,
@@ -177,9 +178,14 @@ export const adminApi = {
   listModels: (signal?: AbortSignal) => request<Model[]>('/models', { signal }),
   createModel: (payload: ModelInput) => request<Model>('/models', { method: 'POST', body: payload }),
   lookupPricePreset: (params: { name?: string; upstream?: string }) =>
-    request<{ match: { matchedBy: string; price: ModelPriceInfo } | null }>(
+    request<{ match: { source?: 'openrouter' | 'preset'; matchedBy: string; price: ModelPriceInfo } | null }>(
       `/pricing/lookup?name=${encodeURIComponent(params.name ?? '')}&upstream=${encodeURIComponent(params.upstream ?? '')}`,
     ),
+  getOpenRouterPriceStatus: () => request<OpenRouterPriceStatus>('/pricing/openrouter/status'),
+  syncOpenRouterPrices: () =>
+    request<OpenRouterPriceStatus & { ok: boolean; syncedAt: string }>('/pricing/openrouter/sync', { method: 'POST' }),
+  setOpenRouterAutoSync: (autoSync: boolean) =>
+    request<OpenRouterPriceStatus>('/pricing/openrouter/auto-sync', { method: 'PATCH', body: { autoSync } }),
   updateModel: (id: string, payload: ModelInput) =>
     request<Model>(`/models/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),
   deleteModel: (id: string) => request<{ ok: boolean }>(`/models/${encodeURIComponent(id)}`, { method: 'DELETE' }),

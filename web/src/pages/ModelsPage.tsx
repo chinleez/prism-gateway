@@ -32,10 +32,12 @@ import {
   STRATEGY_LABEL,
   BALANCE_MODE_LABEL,
   formatUnitPrice,
+  formatNumber,
+  formatRelative,
   formatTimeout,
 } from '../format';
 import { useNow } from '../hooks';
-import type { BalanceMode, Model, ModelInput, Provider, Route, RouteInput, RoutingStrategy, RouteHealth } from '../types';
+import type { BalanceMode, Model, ModelInput, OpenRouterPriceStatus, Provider, Route, RouteInput, RoutingStrategy, RouteHealth } from '../types';
 
 const MODEL_NAME_RE = /^[A-Za-z0-9@][A-Za-z0-9._:/@-]*$/;
 const STRATEGIES: RoutingStrategy[] = ['priority', 'weighted', 'round_robin'];
@@ -623,15 +625,23 @@ export default function ModelsPage() {
   const [mergeModal, setMergeModal] = useState<{ open: boolean; targetId: string | null }>({ open: false, targetId: null });
   const [balanceChangingId, setBalanceChangingId] = useState<string | null>(null);
   const [pricingModelId, setPricingModelId] = useState<string | null>(null);
+  const [orStatus, setOrStatus] = useState<OpenRouterPriceStatus | null>(null);
+  const [orSyncing, setOrSyncing] = useState(false);
+  const [orAutoBusy, setOrAutoBusy] = useState(false);
   const [togglingModelId, setTogglingModelId] = useState<string | null>(null);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     setError(null);
     try {
-      const [nextModels, nextProviders] = await Promise.all([adminApi.listModels(), adminApi.listProviders()]);
+      const [nextModels, nextProviders, nextOrStatus] = await Promise.all([
+        adminApi.listModels(),
+        adminApi.listProviders(),
+        adminApi.getOpenRouterPriceStatus().catch(() => null),
+      ]);
       setModels(nextModels);
       setProviders(nextProviders);
+      if (nextOrStatus) setOrStatus(nextOrStatus);
     } catch (err) {
       if (!silent) setError(getErrorMessage(err));
     } finally {
@@ -669,6 +679,37 @@ export default function ModelsPage() {
     const timer = window.setTimeout(() => void load(true), Math.max(300, delay));
     return () => window.clearTimeout(timer);
   }, [models, load]);
+
+  const handleSyncOpenRouter = async () => {
+    if (orSyncing) return;
+    setOrSyncing(true);
+    try {
+      const res = await adminApi.syncOpenRouterPrices();
+      setOrStatus(res);
+      toast(
+        `已从 OpenRouter 拉取 ${formatNumber(res.count)} 个模型实时价目：本页 ${res.matchedModels}/${res.totalModels} 个模型已匹配，新请求立即按新价计费`,
+        'success',
+      );
+      await load(true);
+    } catch (err) {
+      toast(getErrorMessage(err), 'error');
+    } finally {
+      setOrSyncing(false);
+    }
+  };
+
+  const handleToggleOrAutoSync = async (enabled: boolean) => {
+    setOrAutoBusy(true);
+    try {
+      const next = await adminApi.setOpenRouterAutoSync(enabled);
+      setOrStatus(next);
+      toast(enabled ? '已开启 OpenRouter 价目每日自动同步' : '已关闭自动同步，仅保留当前缓存价格', 'success');
+    } catch (err) {
+      toast(getErrorMessage(err), 'error');
+    } finally {
+      setOrAutoBusy(false);
+    }
+  };
 
   const handleChangeBalance = async (model: Model, next: BalanceMode | null) => {
     setBalanceChangingId(model.id);
@@ -780,6 +821,46 @@ export default function ModelsPage() {
         <ErrorBanner message={error} onRetry={() => void load()} />
       )}
 
+      <div className="panel flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-3 text-xs">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-400">
+          <span className="font-medium text-slate-200">Token 价格来源</span>
+          <span className="text-slate-600">·</span>
+          <span>优先级：手动自定义单价 &gt; OpenRouter 实时价目 &gt; 内置兜底参考价</span>
+          <span className="text-slate-600">·</span>
+          {orStatus?.syncedAt ? (
+            <span className="text-teal-300/90">
+              OpenRouter 已缓存 {formatNumber(orStatus.count)} 个模型价目（{formatRelative(orStatus.syncedAt)}同步），本页{' '}
+              {orStatus.matchedModels} 个模型用 OpenRouter 实时价、{orStatus.customModels} 个手动定价
+              {orStatus.totalModels - orStatus.matchedModels - orStatus.customModels > 0 &&
+                `、${orStatus.totalModels - orStatus.matchedModels - orStatus.customModels} 个用兜底/未匹配`}
+            </span>
+          ) : (
+            <span className="text-amber-200/90">尚未拉取 OpenRouter 价目，点右侧「立即同步」马上拉取最新价格</span>
+          )}
+        </div>
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1.5 text-[11.5px] text-slate-400" title="开启后每 24 小时自动从 OpenRouter 拉取最新公开价目（断网时保留上次缓存）">
+            <Toggle
+              checked={orStatus?.autoSync ?? true}
+              onChange={(next) => void handleToggleOrAutoSync(next)}
+              disabled={orAutoBusy}
+              label="每日自动同步 OpenRouter 价格"
+              size="sm"
+            />
+            <span>每日自动同步</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => void handleSyncOpenRouter()}
+            disabled={orSyncing}
+          >
+            <RefreshCw className={cn('h-3.5 w-3.5', orSyncing && 'animate-spin')} />
+            {orSyncing ? '正在拉取…' : '立即从 OpenRouter 同步价格'}
+          </button>
+        </div>
+      </div>
+
       {loading && !models ? (
         <div className="space-y-4">
           <div className="skeleton h-[230px] w-full rounded-2xl" />
@@ -852,15 +933,21 @@ export default function ModelsPage() {
                       type="button"
                       className={cn(
                         'inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11.5px] font-medium transition-colors',
-                        model.effectivePrice
-                          ? 'border-amber-400/25 bg-amber-400/[0.07] text-amber-200 hover:bg-amber-400/15'
-                          : 'border-white/[0.1] text-slate-400 hover:text-slate-200',
+                        !model.effectivePrice
+                          ? 'border-white/[0.1] text-slate-400 hover:text-slate-200'
+                          : model.effectivePrice.source === 'openrouter'
+                            ? 'border-teal-400/25 bg-teal-400/[0.07] text-teal-200 hover:bg-teal-400/15'
+                            : 'border-amber-400/25 bg-amber-400/[0.07] text-amber-200 hover:bg-amber-400/15',
                       )}
                       onClick={() => setPricingModelId(model.id)}
                       title={
-                        model.effectivePrice
-                          ? `当前${model.effectivePrice.source === 'custom' ? '自定义单价' : '内置参考价'}：输入 $${formatUnitPrice(model.effectivePrice.input)} / 输出 $${formatUnitPrice(model.effectivePrice.output)} / 缓存读取 $${formatUnitPrice(model.effectivePrice.cacheRead)}（每 1M tokens）。点击修改`
-                          : '未匹配到模型单价，点击设置输入/输出单价以统计费用'
+                        !model.effectivePrice
+                          ? '未匹配到模型单价，点击设置输入/输出单价以统计费用'
+                          : model.effectivePrice.source === 'custom'
+                            ? `手动自定义单价：输入 $${formatUnitPrice(model.effectivePrice.input)} / 输出 $${formatUnitPrice(model.effectivePrice.output)} / 缓存读取 $${formatUnitPrice(model.effectivePrice.cacheRead)}（每 1M tokens）。点击修改`
+                            : model.effectivePrice.source === 'openrouter'
+                              ? `OpenRouter 实时价目（来源模型：${model.effectivePrice.matchedBy}）：输入 $${formatUnitPrice(model.effectivePrice.input)} / 输出 $${formatUnitPrice(model.effectivePrice.output)} / 缓存读取 $${formatUnitPrice(model.effectivePrice.cacheRead)}（每 1M tokens）。点击可自定义覆盖`
+                              : `未匹配到 OpenRouter 价目，当前用内置兜底参考价（可能与现价不同）：输入 $${formatUnitPrice(model.effectivePrice.input)} / 输出 $${formatUnitPrice(model.effectivePrice.output)}。点击设置准确价格`
                       }
                     >
                       <Coins className="h-3.5 w-3.5" />
@@ -868,8 +955,21 @@ export default function ModelsPage() {
                         ? `入 $${formatUnitPrice(model.effectivePrice.input)} / 出 $${formatUnitPrice(model.effectivePrice.output)}`
                         : '设置单价'}
                       {model.effectivePrice && (
-                        <span className="text-[10px] text-amber-300/60">
-                          {model.effectivePrice.source === 'custom' ? '·自定义' : '·参考'}
+                        <span
+                          className={cn(
+                            'text-[10px]',
+                            model.effectivePrice.source === 'custom'
+                              ? 'text-amber-300/70'
+                              : model.effectivePrice.source === 'openrouter'
+                                ? 'text-teal-300/80'
+                                : 'text-amber-300/60',
+                          )}
+                        >
+                          {model.effectivePrice.source === 'custom'
+                            ? '·自定义'
+                            : model.effectivePrice.source === 'openrouter'
+                              ? '·OpenRouter'
+                              : '·兜底'}
                         </span>
                       )}
                     </button>

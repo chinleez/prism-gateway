@@ -23,6 +23,7 @@ import type {
   Store,
 } from './db.js';
 import { findPresetPrice, resolvePrice, toEffectivePrice } from './pricing.js';
+import type { OpenRouterCatalog } from './openrouter-pricing.js';
 import {
   buildProviderProbe,
   extractRemoteModelIds,
@@ -53,6 +54,7 @@ export interface AdminDeps {
   roundRobin: RoundRobinCounters;
   inflight: InflightTracker;
   config: AppConfig;
+  pricingCatalog?: OpenRouterCatalog;
 }
 
 const COOKIE_NAME = 'prism_session';
@@ -460,7 +462,7 @@ function modelDto(
   );
   const rawRoutes = routesByModel.get(model.id) ?? [];
   const firstUpstream = rawRoutes.find((r) => r.enabled)?.upstream_model ?? rawRoutes[0]?.upstream_model ?? null;
-  const effectivePrice = resolvePrice(model, firstUpstream, model.name);
+  const effectivePrice = resolvePrice(model, firstUpstream, model.name, deps.pricingCatalog);
   return {
     id: model.id,
     name: model.name,
@@ -1715,12 +1717,71 @@ export function createAdminRouter(deps: AdminDeps): Router {
     });
   });
 
+  const catalogSummary = () => {
+    const catalog = deps.pricingCatalog;
+    const models = store.all<ModelRow>('SELECT * FROM models');
+    const routes = store.all<{ model_id: string; upstream_model: string; enabled: number }>('SELECT model_id, upstream_model, enabled FROM routes');
+    let matchedModels = 0;
+    let customModels = 0;
+    for (const m of models) {
+      if (m.price_input !== null && m.price_output !== null) {
+        customModels += 1;
+        continue;
+      }
+      const rUp = routes.find((r) => r.model_id === m.id && r.enabled)?.upstream_model ?? routes.find((r) => r.model_id === m.id)?.upstream_model;
+      if (catalog?.lookup(rUp ?? null, m.name)) matchedModels += 1;
+    }
+    return {
+      syncedAt: catalog?.syncedAt ?? null,
+      count: catalog?.items.length ?? 0,
+      autoSync: catalog?.autoSync ?? true,
+      matchedModels,
+      customModels,
+      totalModels: models.length,
+    };
+  };
+
+  router.get('/pricing/openrouter/status', (_req, res) => {
+    res.json(catalogSummary());
+  });
+
+  router.post('/pricing/openrouter/sync', async (_req, res, next) => {
+    const catalog = deps.pricingCatalog;
+    if (!catalog) {
+      res.status(503).json({ error: { message: '价格目录服务未就绪。' } });
+      return;
+    }
+    try {
+      const result = await catalog.sync();
+      res.json({ ok: true, ...result, ...catalogSummary() });
+    } catch (error) {
+      next(new HttpError(502, `从 OpenRouter 拉取实时价格失败：${error instanceof Error ? error.message : String(error)}`, 'openrouter_sync_failed'));
+    }
+  });
+
+  router.patch('/pricing/openrouter/auto-sync', (req, res) => {
+    const input = parseBody(z.object({ autoSync: z.boolean() }), req.body);
+    deps.pricingCatalog?.setAutoSync(input.autoSync);
+    res.json(catalogSummary());
+  });
+
   router.get('/pricing/lookup', (req, res) => {
     const name = typeof req.query.name === 'string' ? req.query.name : '';
     const upstream = typeof req.query.upstream === 'string' ? req.query.upstream : '';
+    const orHit = deps.pricingCatalog?.lookup(upstream || null, name || null) ?? null;
+    if (orHit) {
+      res.json({
+        match: {
+          source: 'openrouter',
+          matchedBy: orHit.matchedId,
+          price: toEffectivePrice(orHit.item, 'openrouter', orHit.matchedId),
+        },
+      });
+      return;
+    }
     const found = findPresetPrice(upstream || null, name || null);
     res.json({
-      match: found ? { matchedBy: found.matchedBy, price: toEffectivePrice(found.price, 'preset', found.matchedBy) } : null,
+      match: found ? { source: 'preset', matchedBy: found.matchedBy, price: toEffectivePrice(found.price, 'preset', found.matchedBy) } : null,
     });
   });
 

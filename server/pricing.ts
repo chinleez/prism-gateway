@@ -17,7 +17,7 @@ export interface ModelPrice {
 export interface EffectivePrice extends ModelPrice {
   cacheRead: number;
   cacheWrite: number;
-  source: 'custom' | 'preset';
+  source: 'custom' | 'openrouter' | 'preset';
   matchedBy?: string;
 }
 
@@ -111,7 +111,7 @@ export function findPresetPrice(
   return null;
 }
 
-export function toEffectivePrice(price: ModelPrice, source: 'custom' | 'preset', matchedBy?: string): EffectivePrice {
+export function toEffectivePrice(price: ModelPrice, source: 'custom' | 'openrouter' | 'preset', matchedBy?: string): EffectivePrice {
   return {
     input: price.input,
     output: price.output,
@@ -132,10 +132,15 @@ export function hasCustomPrice(row: CustomPriceColumns | null | undefined): bool
  * 2. Built-in preset matched by upstream model name first, then public model name -> source 'preset'.
  * 3. null (unpriced).
  */
+export interface CatalogLookupLike {
+  lookup: (...names: Array<string | null | undefined>) => { item: ModelPrice; matchedId: string } | null;
+}
+
 export function resolvePrice(
   row: CustomPriceColumns | null | undefined,
   upstreamModel?: string | null,
   publicModel?: string | null,
+  catalog?: CatalogLookupLike | null,
 ): EffectivePrice | null {
   if (row && row.price_input !== null && row.price_output !== null) {
     return toEffectivePrice(
@@ -147,6 +152,10 @@ export function resolvePrice(
       },
       'custom',
     );
+  }
+  if (catalog) {
+    const hit = catalog.lookup(upstreamModel ?? null, publicModel ?? null);
+    if (hit) return toEffectivePrice(hit.item, 'openrouter', hit.matchedId);
   }
   const preset = findPresetPrice(upstreamModel, publicModel);
   if (preset) return toEffectivePrice(preset.price, 'preset', preset.matchedBy);

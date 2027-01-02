@@ -11,6 +11,7 @@ import { createGatewayRouter } from './gateway/gateway.js';
 import { HealthRegistry } from './gateway/health.js';
 import { AccountRecoveryManager } from './gateway/recovery.js';
 import { InflightTracker, RoundRobinCounters } from './gateway/router.js';
+import { OpenRouterCatalog } from './openrouter-pricing.js';
 import { HttpError, sendAdminError, sendOpenAIError } from './http.js';
 import { UpdateManager } from './update.js';
 import { anthropicErrorTypeFromStatus, sendAnthropicError } from './gateway/openai-to-anthropic.js';
@@ -24,6 +25,7 @@ export interface AppInstance {
   health: HealthRegistry;
   recovery: AccountRecoveryManager;
   updates: UpdateManager;
+  pricingCatalog: OpenRouterCatalog;
   close: () => void;
 }
 
@@ -98,7 +100,24 @@ export function createApp(overrides: Partial<AppConfig> = {}): AppInstance {
   });
 
   const updates = new UpdateManager({ dataDir: config.dataDir });
-  const deps = { store, box, health, roundRobin, inflight, recovery, updates, config };
+  const pricingCatalog = new OpenRouterCatalog(store);
+  const deps = { store, box, health, roundRobin, inflight, recovery, updates, config, pricingCatalog };
+
+  // Background OpenRouter catalog auto-sync (stale > 24h), silent offline fallback to cached snapshot.
+  let priceSyncTimer: ReturnType<typeof setInterval> | null = null;
+  let initialPriceSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  const maybeSyncCatalog = () => {
+    if (!pricingCatalog.autoSync || !pricingCatalog.isStale(24 * 3_600_000)) return;
+    void pricingCatalog.sync().catch(() => {
+      // Offline or OpenRouter unreachable: keep cached / previous catalog.
+    });
+  };
+  if (process.env.NODE_ENV !== 'test') {
+    initialPriceSyncTimer = setTimeout(maybeSyncCatalog, 15_000);
+    initialPriceSyncTimer.unref();
+    priceSyncTimer = setInterval(maybeSyncCatalog, 3_600_000);
+    priceSyncTimer.unref();
+  }
   app.use('/v1', express.json({ limit: '25mb' }), createGatewayRouter(deps));
   app.use('/api/admin', express.json({ limit: '1mb' }), createAdminRouter(deps));
 
@@ -185,7 +204,10 @@ export function createApp(overrides: Partial<AppConfig> = {}): AppInstance {
     health,
     recovery,
     updates,
+    pricingCatalog,
     close: () => {
+      if (priceSyncTimer) clearInterval(priceSyncTimer);
+      if (initialPriceSyncTimer) clearTimeout(initialPriceSyncTimer);
       updates.close();
       recovery.close();
       store.close();

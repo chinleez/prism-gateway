@@ -146,12 +146,21 @@ export interface Route {
   updatedAt: string;
 }
 
+export interface OpenRouterPriceStatus {
+  syncedAt: string | null;
+  count: number;
+  autoSync: boolean;
+  matchedModels: number;
+  customModels: number;
+  totalModels: number;
+}
+
 export interface ModelPriceInfo {
   input: number;
   output: number;
   cacheRead: number;
   cacheWrite: number;
-  source: 'custom' | 'preset';
+  source: 'custom' | 'openrouter' | 'preset';
   matchedBy?: string;
 }
 
