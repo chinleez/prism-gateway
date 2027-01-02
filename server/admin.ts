@@ -274,6 +274,7 @@ const createRouteSchema = z.object({
   upstreamModel: z.string({ error: '请输入上游模型名' }).trim().min(1, '请输入上游模型名').max(200, '上游模型名最多 200 个字符'),
   priority: z.number({ error: '优先级必须是数字' }).int('优先级必须是整数').min(1, '优先级最小为 1').max(9999, '优先级最大为 9999').default(1),
   weight: z.number({ error: '权重必须是数字' }).int('权重必须是整数').min(1, '权重最小为 1').max(1000, '权重最大为 1000').default(1),
+  concurrencyLimit: z.number({ error: '并发上限必须是数字' }).int('并发上限必须是整数').min(0, '并发上限不能小于 0（0 为不限制）').max(10000, '并发上限最大为 10000').default(0),
   enabled: z.boolean().default(true),
 });
 
@@ -297,6 +298,7 @@ const updateRouteSchema = z.object({
   upstreamModel: z.string().trim().min(1, '请输入上游模型名').max(200, '上游模型名最多 200 个字符').optional(),
   priority: z.number().int('优先级必须是整数').min(1, '优先级最小为 1').max(9999, '优先级最大为 9999').optional(),
   weight: z.number().int('权重必须是整数').min(1, '权重最小为 1').max(1000, '权重最大为 1000').optional(),
+  concurrencyLimit: z.number().int('并发上限必须是整数').min(0, '并发上限不能小于 0（0 为不限制）').max(10000, '并发上限最大为 10000').optional(),
   enabled: z.boolean().optional(),
 });
 
@@ -463,6 +465,7 @@ function routeDto(route: RouteRow, provider: ProviderRow | undefined, health: Ro
     upstreamModel: route.upstream_model,
     priority: route.priority,
     weight: route.weight,
+    concurrencyLimit: route.concurrency_limit ?? 0,
     enabled: Boolean(route.enabled),
     inflight,
     health: routeHealthDto(health),
@@ -1346,14 +1349,15 @@ export function createAdminRouter(deps: AdminDeps): Router {
     const id = randomUUID();
     const now = Date.now();
     store.run(
-      `INSERT INTO routes (id, model_id, provider_id, upstream_model, priority, weight, enabled, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO routes (id, model_id, provider_id, upstream_model, priority, weight, concurrency_limit, enabled, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       model.id,
       provider.id,
       input.upstreamModel,
       input.priority,
       input.weight,
+      input.concurrencyLimit,
       input.enabled ? 1 : 0,
       now,
       now,
@@ -1385,14 +1389,15 @@ export function createAdminRouter(deps: AdminDeps): Router {
       }
       const now = Date.now();
       store.run(
-        `INSERT INTO routes (id, model_id, provider_id, upstream_model, priority, weight, enabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO routes (id, model_id, provider_id, upstream_model, priority, weight, concurrency_limit, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         randomUUID(),
         model.id,
         provider.id,
         item.upstreamModel,
         item.priority,
         item.weight,
+        item.concurrencyLimit,
         item.enabled ? 1 : 0,
         now,
         now,
@@ -1431,13 +1436,14 @@ export function createAdminRouter(deps: AdminDeps): Router {
 
     store.run(
       `UPDATE routes
-          SET model_id = ?, provider_id = ?, upstream_model = ?, priority = ?, weight = ?, enabled = ?, updated_at = ?
+          SET model_id = ?, provider_id = ?, upstream_model = ?, priority = ?, weight = ?, concurrency_limit = ?, enabled = ?, updated_at = ?
         WHERE id = ?`,
       nextModelId,
       nextProviderId,
       nextUpstream,
       input.priority ?? existing.priority,
       input.weight ?? existing.weight,
+      input.concurrencyLimit === undefined ? existing.concurrency_limit : input.concurrencyLimit,
       input.enabled === undefined ? existing.enabled : input.enabled ? 1 : 0,
       Date.now(),
       existing.id,

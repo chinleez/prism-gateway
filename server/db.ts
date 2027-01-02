@@ -61,6 +61,7 @@ export interface RouteRow {
   upstream_model: string;
   priority: number;
   weight: number;
+  concurrency_limit: number;
   enabled: number;
   created_at: number;
   updated_at: number;
@@ -174,6 +175,7 @@ CREATE TABLE IF NOT EXISTS routes (
   upstream_model TEXT NOT NULL,
   priority INTEGER NOT NULL DEFAULT 1,
   weight INTEGER NOT NULL DEFAULT 1,
+  concurrency_limit INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
@@ -252,6 +254,8 @@ export class Store {
         }
       }
     };
+
+    ensureColumns('routes', [['concurrency_limit', 'INTEGER NOT NULL DEFAULT 0']]);
 
     ensureColumns('models', [
       ['balance_mode', 'TEXT'],

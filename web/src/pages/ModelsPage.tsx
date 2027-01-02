@@ -319,6 +319,7 @@ function RouteFormModal({
   const [upstreamModel, setUpstreamModel] = useState('');
   const [priority, setPriority] = useState('1');
   const [weight, setWeight] = useState('1');
+  const [concurrencyLimit, setConcurrencyLimit] = useState('0');
   const [enabled, setEnabled] = useState(true);
   const [remoteModels, setRemoteModels] = useState<string[]>([]);
   const [remoteLoading, setRemoteLoading] = useState(false);
@@ -336,6 +337,7 @@ function RouteFormModal({
     setUpstreamModel(route?.upstreamModel ?? '');
     setPriority(String(route?.priority ?? 1));
     setWeight(String(route?.weight ?? 1));
+    setConcurrencyLimit(String(route?.concurrencyLimit ?? 0));
     setEnabled(route?.enabled ?? true);
     setRemoteModels([]);
     setRemoteLoading(false);
@@ -391,6 +393,11 @@ function RouteFormModal({
     if (!/^\d+$/.test(weight.trim()) || !Number.isInteger(weightNumber) || weightNumber < 1 || weightNumber > 1000) {
       errors.weight = '权重需为 1–1000 的整数';
     }
+    const concRaw = concurrencyLimit.trim();
+    const concNumber = concRaw === '' ? 0 : Number(concRaw);
+    if (concRaw !== '' && (!/^\d+$/.test(concRaw) || !Number.isInteger(concNumber) || concNumber < 0 || concNumber > 10000)) {
+      errors.concurrencyLimit = '并发上限需为 0–10000 的整数（0 为不限制）';
+    }
     setFieldErrors(errors);
     setFormError(null);
     if (Object.keys(errors).length > 0) return;
@@ -402,6 +409,7 @@ function RouteFormModal({
         upstreamModel: trimmedUpstream,
         priority: priorityNumber,
         weight: weightNumber,
+        concurrencyLimit: concNumber,
         enabled,
       };
       if (route) await adminApi.updateRoute(route.id, { ...payload, modelId: targetModelId || undefined });
@@ -575,6 +583,26 @@ function RouteFormModal({
               />
             </Field>
           </div>
+
+          <Field
+            label="最大并发数（可选）"
+            error={fieldErrors.concurrencyLimit}
+            hint="0 或留空 = 不限制；满员自动溢出到其他未满线路，全部满员时返回 429。"
+          >
+            <input
+              className={cn('input', fieldErrors.concurrencyLimit && 'is-invalid')}
+              type="number"
+              min={0}
+              max={10000}
+              step={1}
+              value={concurrencyLimit}
+              onChange={(event) => {
+                setConcurrencyLimit(event.target.value);
+                setFieldErrors({});
+              }}
+              placeholder="0"
+            />
+          </Field>
 
           <div className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3.5 py-3">
             <div>
@@ -1052,7 +1080,17 @@ export default function ModelsPage() {
                           <span className="min-w-0 break-all font-mono text-[11.5px] text-slate-300">{route.upstreamModel}</span>
                           <span className="ml-auto shrink-0 font-mono text-[11px] text-slate-500">
                             权重 ×{route.weight}
-                            <span className={route.inflight > 0 ? 'text-cyan-300' : ''}> · 在途 {route.inflight ?? 0}</span>
+                            <span
+                              className={
+                                route.concurrencyLimit > 0 && (route.inflight ?? 0) >= route.concurrencyLimit
+                                  ? 'text-amber-300'
+                                  : route.inflight > 0
+                                    ? 'text-cyan-300'
+                                    : ''
+                              }
+                            >
+                              {' · 在途 '}{route.inflight ?? 0}{route.concurrencyLimit > 0 ? `/${route.concurrencyLimit}` : ''}
+                            </span>
                           </span>
                         </div>
                         {!route.providerEnabled && (
@@ -1133,8 +1171,19 @@ export default function ModelsPage() {
                               <span className="font-mono text-[12px] tabular-nums text-slate-400">
                                 ×{route.weight}
                               </span>
-                              <div className={cn('mt-0.5 text-[10.5px] tabular-nums', route.inflight > 0 ? 'font-medium text-cyan-300' : 'text-slate-600')}>
-                                在途 {route.inflight ?? 0}
+                              <div
+                                title={route.concurrencyLimit > 0 ? `最大并发限制 ${route.concurrencyLimit}，当前在途 ${route.inflight ?? 0}` : '不限制并发，当前在途 ' + (route.inflight ?? 0)}
+                                className={cn(
+                                  'mt-0.5 text-[10.5px] tabular-nums',
+                                  route.concurrencyLimit > 0 && (route.inflight ?? 0) >= route.concurrencyLimit
+                                    ? 'font-medium text-amber-300'
+                                    : route.inflight > 0
+                                      ? 'font-medium text-cyan-300'
+                                      : 'text-slate-600',
+                                )}
+                              >
+                                在途 {route.inflight ?? 0}{route.concurrencyLimit > 0 ? ` / ${route.concurrencyLimit}` : ''}
+                                {route.concurrencyLimit > 0 && (route.inflight ?? 0) >= route.concurrencyLimit ? '（满）' : ''}
                               </div>
                             </td>
                             <td>

@@ -20,6 +20,20 @@ export class InflightTracker {
   count(routeId: string): number {
     return this.counts.get(routeId) ?? 0;
   }
+  /** Atomically checks route concurrency cap (limit <= 0 = unlimited) and reserves a slot if free. */
+  tryAcquire(routeId: string, limit: number): boolean {
+    if (!limit || limit <= 0) {
+      this.inc(routeId);
+      return true;
+    }
+    const current = this.counts.get(routeId) ?? 0;
+    if (current >= limit) return false;
+    this.counts.set(routeId, current + 1);
+    return true;
+  }
+  release(routeId: string): void {
+    this.dec(routeId);
+  }
 }
 import type { HealthRegistry } from './health.js';
 

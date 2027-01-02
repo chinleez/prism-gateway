@@ -686,13 +686,17 @@ export async function dispatchRequest(
   let lastCandidate: RouteCandidate | null = null;
   let lastResult: AttemptResult | null = null;
   const degradedProviders = new Set<string>();
+  let concurrencySkipped = 0;
 
   for (const candidate of candidates) {
     if (ctx.res.destroyed) break;
     // If this account was degraded by an earlier route in this very request, never route to it again.
     if (degradedProviders.has(candidate.provider.id)) continue;
 
-    deps.inflight.inc(candidate.route.id);
+    if (!deps.inflight.tryAcquire(candidate.route.id, candidate.route.concurrency_limit ?? 0)) {
+      concurrencySkipped += 1;
+      continue;
+    }
     try {
       attempts += 1;
       lastCandidate = candidate;
@@ -823,7 +827,7 @@ export async function dispatchRequest(
       );
       if (degraded) degradedProviders.add(candidate.provider.id);
     } finally {
-      deps.inflight.dec(candidate.route.id);
+      deps.inflight.release(candidate.route.id);
     }
   }
 
@@ -845,6 +849,28 @@ export async function dispatchRequest(
       streamed: false,
       attempts,
       error: '客户端提前断开连接',
+    });
+    return;
+  }
+
+  if (attempts === 0 && concurrencySkipped > 0) {
+    const message = `该模型所有可用线路均已达到最大并发限制（${concurrencySkipped} 条线路满员），请稍后重试或调高线路并发上限。`;
+    ctx.res.setHeader('Retry-After', '1');
+    sendProxyError(ctx, 429, message, 'rate_limit_error', 'concurrency_limit_exceeded');
+    writeLog(deps, {
+      ...baseLog,
+      ...fields,
+      statusCode: 429,
+      success: false,
+      latencyMs,
+      upstreamLatencyMs: null,
+      firstTokenMs: null,
+      usage: null,
+      cachedTokens: null,
+      cacheWriteTokens: null,
+      streamed: false,
+      attempts: 0,
+      error: message,
     });
     return;
   }

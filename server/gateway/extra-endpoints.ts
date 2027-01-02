@@ -204,12 +204,16 @@ export async function dispatchResponses(
   let lastError: { status: number; message: string; type: string; code: string | null; timeout?: boolean } | null = null;
   const degradedProviders = new Set<string>();
 
+  let concurrencySkipped = 0;
   for (const candidate of candidates) {
     if (ctx.res.destroyed) break;
     if (degradedProviders.has(candidate.provider.id)) continue;
     if (compact && candidate.provider.type !== 'openai') continue;
 
-    deps.inflight.inc(candidate.route.id);
+    if (!deps.inflight.tryAcquire(candidate.route.id, candidate.route.concurrency_limit ?? 0)) {
+      concurrencySkipped += 1;
+      continue;
+    }
     try {
       attempts += 1;
       lastCandidate = candidate;
@@ -296,7 +300,7 @@ export async function dispatchResponses(
         ctx.res.off('close', onClose);
       }
     } finally {
-      deps.inflight.dec(candidate.route.id);
+      deps.inflight.release(candidate.route.id);
     }
   }
   if (ctx.res.destroyed) {
@@ -325,14 +329,19 @@ export async function dispatchResponses(
     return;
   }
 
-  const message = `所有上游线路均请求失败（已尝试 ${attempts} 条）：${lastError?.message ?? '未知错误'}`;
-  sendOpenAIError(ctx.res, lastError?.status ?? 502, cleanError(message, 700), lastError?.type ?? 'api_error', lastError?.code ?? 'upstream_unavailable');
+  const allFull = attempts === 0 && concurrencySkipped > 0;
+  const rStatus = allFull ? 429 : (lastError?.status ?? 502);
+  if (allFull) ctx.res.setHeader('Retry-After', '1');
+  const rMessage = allFull
+    ? `该模型所有可用线路均已达到最大并发限制（${concurrencySkipped} 条线路满员），请稍后重试`
+    : `所有上游线路均请求失败（已尝试 ${attempts} 条）：${lastError?.message ?? '未知错误'}`;
+  sendOpenAIError(ctx.res, rStatus, cleanError(rMessage, 700), allFull || lastError?.status === 429 ? 'rate_limit_error' : (lastError?.type ?? 'api_error'), allFull ? 'concurrency_limit_exceeded' : (lastError?.code ?? 'upstream_unavailable'));
   writeLog(deps, {
     providerId: lastCandidate?.provider.id ?? null,
     providerName: lastCandidate?.provider.name ?? null,
     routeId: lastCandidate?.route.id ?? null,
     upstreamModel: lastCandidate?.route.upstream_model ?? null,
-    statusCode: lastError?.status ?? 502,
+    statusCode: rStatus,
     success: false,
     latencyMs: Date.now() - startedAt,
     upstreamLatencyMs: null,
@@ -342,7 +351,7 @@ export async function dispatchResponses(
     cacheWriteTokens: null,
     streamed: ctx.stream,
     attempts,
-    error: attempts > 1 ? `已尝试 ${attempts} 条线路；最后错误：${lastError?.message ?? ''}` : lastError?.message ?? null,
+    error: allFull ? rMessage : (lastError?.message ?? rMessage),
     endpoint: 'responses',
     modelName: ctx.model.name,
     streamRequested: ctx.stream,
@@ -630,11 +639,15 @@ export async function dispatchImagesGenerations(
   let lastError: { status: number; message: string } | null = null;
   const degradedProviders = new Set<string>();
 
+  let concurrencySkipped = 0;
   for (const candidate of candidates) {
     if (ctx.res.destroyed) break;
     if (candidate.provider.type !== 'openai' || degradedProviders.has(candidate.provider.id)) continue;
 
-    deps.inflight.inc(candidate.route.id);
+    if (!deps.inflight.tryAcquire(candidate.route.id, candidate.route.concurrency_limit ?? 0)) {
+      concurrencySkipped += 1;
+      continue;
+    }
     try {
       attempts += 1;
       lastCandidate = candidate;
@@ -800,7 +813,7 @@ export async function dispatchImagesGenerations(
         lastError = { status: timedOut ? 504 : 502, message: msg };
       }
     } finally {
-      deps.inflight.dec(candidate.route.id);
+      deps.inflight.release(candidate.route.id);
     }
   }
   if (ctx.res.destroyed) {
@@ -828,8 +841,12 @@ export async function dispatchImagesGenerations(
     });
     return;
   }
-  const finalStatus = lastError?.status ?? 503;
-  const message = lastError ? `所有图像线路均请求失败（已尝试 ${attempts} 条）：${lastError.message}` : `模型 ${ctx.model.name} 暂无可用图像线路`;
+  const imgAllFull = attempts === 0 && concurrencySkipped > 0;
+  const finalStatus = imgAllFull ? 429 : (lastError?.status ?? 503);
+  if (imgAllFull) ctx.res.setHeader('Retry-After', '1');
+  const message = imgAllFull
+    ? `该模型所有可用图像线路均已达到最大并发限制（${concurrencySkipped} 条满员），请稍后重试`
+    : lastError ? `所有图像线路均请求失败（已尝试 ${attempts} 条）：${lastError.message}` : `模型 ${ctx.model.name} 暂无可用图像线路`;
   writeLog(deps, {
     providerId: lastCandidate?.provider.id ?? null,
     providerName: lastCandidate?.provider.name ?? null,
@@ -857,6 +874,6 @@ export async function dispatchImagesGenerations(
     finalStatus,
     message,
     finalStatus === 429 ? 'rate_limit_error' : 'api_error',
-    finalStatus === 429 ? 'upstream_rate_limited' : 'upstream_unavailable',
+    imgAllFull ? 'concurrency_limit_exceeded' : finalStatus === 429 ? 'upstream_rate_limited' : 'upstream_unavailable',
   );
 }

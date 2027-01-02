@@ -139,6 +139,7 @@ export interface Route {
   upstreamModel: string;
   priority: number;
   weight: number;
+  concurrencyLimit: number;
   enabled: boolean;
   inflight: number;
   health: RouteHealth;
@@ -346,6 +347,7 @@ export interface RouteInput {
   upstreamModel?: string;
   priority?: number;
   weight?: number;
+  concurrencyLimit?: number;
   enabled?: boolean;
 }
 
