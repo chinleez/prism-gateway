@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { errorMessage, HttpError } from './http.js';
-import { computeAutoVersionFromGit, parseCommitCountFromLink, versionFromBaseAndCount } from './version.js';
+import { parseCommitCountFromLink, versionFromBaseAndCount } from './version.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -157,8 +157,6 @@ export class UpdateManager {
   }
 
   private readVersionFromDisk(dir: string): string {
-    const autoVersion = computeAutoVersionFromGit(dir);
-    if (autoVersion) return autoVersion;
     try {
       const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')) as { version?: string };
       return pkg.version || '0.0.0';
@@ -179,7 +177,7 @@ export class UpdateManager {
   }
 
   private async readLocalGit(): Promise<GitLocalInfo> {
-    const version = this.readVersionFromDisk(this.rootDir);
+    let version = this.readVersionFromDisk(this.rootDir);
     const isGitRepo = fs.existsSync(path.join(this.rootDir, '.git'));
     if (!isGitRepo) {
       return {
@@ -196,11 +194,12 @@ export class UpdateManager {
     try {
       await this.git(['--version']);
       const headFull = (await this.git(['rev-parse', 'HEAD'])).trim();
-      const [dateOut, branchOut, remoteOut, statusOut] = await Promise.allSettled([
+      const [dateOut, branchOut, remoteOut, statusOut, countOut] = await Promise.allSettled([
         this.git(['log', '-1', '--format=%cI%x00%s']),
         this.git(['symbolic-ref', '--short', '-q', 'HEAD']),
         this.git(['remote', 'get-url', 'origin']),
         this.git(['status', '--porcelain', '--untracked-files=no']),
+        this.git(['rev-list', '--count', 'HEAD']),
       ]);
       let headDate: string | null = null;
       let headMessage: string | null = null;
@@ -212,6 +211,10 @@ export class UpdateManager {
       const branch = branchOut.status === 'fulfilled' && branchOut.value.trim() ? branchOut.value.trim() : this.branch;
       const remoteUrl = remoteOut.status === 'fulfilled' ? remoteOut.value.trim() || null : null;
       const dirty = statusOut.status === 'fulfilled' ? statusOut.value.trim().length > 0 : null;
+      if (countOut.status === 'fulfilled') {
+        const n = Number.parseInt(countOut.value.trim(), 10);
+        if (Number.isFinite(n) && n > 0) version = versionFromBaseAndCount(version, n);
+      }
       return { isGitRepo, version, branch, headFull, headDate, headMessage, remoteUrl, dirty };
     } catch {
       return {

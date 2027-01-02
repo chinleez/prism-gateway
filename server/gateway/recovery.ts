@@ -27,6 +27,8 @@ interface ManagerDeps {
   box: SecretBox | null;
   health: HealthRegistry;
   config: AppConfig;
+  fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
+  lookupCache?: import('./lookup-cache.js').GatewayLookupCache;
 }
 
 function cleanText(value: string, max = 280): string {
@@ -46,6 +48,8 @@ export class AccountRecoveryManager {
   private readonly box: SecretBox | null;
   private readonly health: HealthRegistry;
   private readonly config: AppConfig;
+  private readonly fetchImpl: (url: string, init?: RequestInit) => Promise<Response>;
+  private readonly lookupCache?: import('./lookup-cache.js').GatewayLookupCache;
   private timer: NodeJS.Timeout | null = null;
   private readonly inFlight = new Set<string>();
   private readonly activeAborts = new Map<string, AbortController>();
@@ -57,6 +61,8 @@ export class AccountRecoveryManager {
     this.box = deps.box;
     this.health = deps.health;
     this.config = deps.config;
+    this.fetchImpl = deps.fetchImpl ?? ((url, init) => fetch(url, init));
+    this.lookupCache = deps.lookupCache;
   }
 
   start(): void {
@@ -174,6 +180,7 @@ export class AccountRecoveryManager {
       now,
       providerId,
     );
+    this.lookupCache?.invalidate();
     if (resetHealth) this.resetProviderHealth(providerId);
     this.scheduleTimer();
   }
@@ -216,6 +223,7 @@ export class AccountRecoveryManager {
       now,
       providerId,
     );
+    this.lookupCache?.invalidate();
     if (!this.closed) {
       // Background timer runs on its own schedule; make sure it wakes up for this account.
       if (this.started) this.scheduleTimer();
@@ -327,6 +335,7 @@ export class AccountRecoveryManager {
 
       return { ...outcome, recovered, providerDegraded: recovered ? false : stillDegraded };
     } finally {
+      this.lookupCache?.invalidate();
       this.inFlight.delete(providerId);
       this.activeAborts.delete(providerId);
       if (!this.closed) this.scheduleTimer();
@@ -418,7 +427,7 @@ export class AccountRecoveryManager {
 
     let response: Response;
     try {
-      response = await fetch(url, { method, headers, body: payload, signal });
+      response = await this.fetchImpl(url, { method, headers, body: payload, signal });
     } catch (error) {
       const latencyMs = Date.now() - started;
       if (outerSignal.aborted || this.closed) {

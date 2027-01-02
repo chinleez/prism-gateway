@@ -55,6 +55,9 @@ export interface AdminDeps {
   inflight: InflightTracker;
   config: AppConfig;
   pricingCatalog?: OpenRouterCatalog;
+  fetchUpstream?: import('./gateway/http-agent.js').UpstreamFetch;
+  lookupCache?: import('./gateway/lookup-cache.js').GatewayLookupCache;
+  statsVersion?: { value: number };
 }
 
 const COOKIE_NAME = 'prism_session';
@@ -371,13 +374,24 @@ function providerHealth(store: Store, health: HealthRegistry, providerId: string
   return { status: cooldownRoutes > 0 ? 'degraded' : 'healthy', cooldownRoutes, totalRoutes: routes.length };
 }
 
-function providerDto(deps: AdminDeps, row: ProviderRow): Record<string, unknown> {
+function providerDto(
+  deps: AdminDeps,
+  row: ProviderRow,
+  precomputed?: { agg?: TpsAggregateRow & Partial<CacheAggregateRow>; routeIds: string[] },
+): Record<string, unknown> {
   const degraded = row.degraded_at !== null && row.degraded_at !== undefined;
-  const provider24hRow = deps.store.get<TpsAggregateRow & CacheAggregateRow>(
-    `SELECT ${TPS_SELECT_COLUMNS}, ${CACHE_SELECT_COLUMNS} FROM request_logs WHERE provider_id = ? AND created_at >= ?`,
-    row.id,
-    Date.now() - 24 * 3_600_000,
-  );
+  const provider24hRow = precomputed
+    ? precomputed.agg
+    : deps.store.get<TpsAggregateRow & CacheAggregateRow>(
+        `SELECT ${TPS_SELECT_COLUMNS}, ${CACHE_SELECT_COLUMNS} FROM request_logs WHERE provider_id = ? AND created_at >= ?`,
+        row.id,
+        Date.now() - 24 * 3_600_000,
+      );
+  const routeIds = precomputed ? precomputed.routeIds : null;
+  const cooldownCount = routeIds
+    ? routeIds.filter((id) => deps.health.isCoolingDown(id)).length
+    : providerHealth(deps.store, deps.health, row.id).cooldownRoutes;
+  const totalRoutesCount = routeIds ? routeIds.length : null;
   const tps24h = tpsSummary(provider24hRow);
   const cache24h = cacheSummary(provider24hRow);
   const intervalMs =
@@ -394,8 +408,14 @@ function providerDto(deps: AdminDeps, row: ProviderRow): Record<string, unknown>
     extraHeaderNames: providerHeaderNames(row, deps.box),
     timeoutMs: row.timeout_ms,
     enabled: Boolean(row.enabled),
-    routeCount: deps.store.get<{ count: number }>('SELECT COUNT(*) AS count FROM routes WHERE provider_id = ?', row.id)?.count ?? 0,
-    health: providerHealth(deps.store, deps.health, row.id),
+    routeCount:
+      totalRoutesCount !== null
+        ? totalRoutesCount
+        : deps.store.get<{ count: number }>('SELECT COUNT(*) AS count FROM routes WHERE provider_id = ?', row.id)?.count ?? 0,
+    health:
+      routeIds !== null
+        ? { status: cooldownCount > 0 ? 'degraded' : 'healthy', cooldownRoutes: cooldownCount, totalRoutes: totalRoutesCount }
+        : providerHealth(deps.store, deps.health, row.id),
     tps24h: tps24h.tps,
     tpsSamples24h: tps24h.tpsSamples,
     avgTtftMs24h: tps24h.avgTtftMs,
@@ -746,6 +766,34 @@ export function createAdminRouter(deps: AdminDeps): Router {
   // Everything below requires an authenticated admin session.
   router.use(requireAdmin);
 
+  // Short-TTL cache for heavy dashboard reads, cleared immediately after any admin mutation.
+  const readCache = new Map<string, { at: number; statsV: number; data: unknown }>();
+  const READ_CACHE_TTL_MS = 2_000;
+  router.use((req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      next();
+      return;
+    }
+    res.on('finish', () => {
+      readCache.clear();
+      deps.lookupCache?.invalidate();
+    });
+    next();
+  });
+
+  const cachedJson = (key: string, compute: () => unknown, res: { json: (body: unknown) => void }): void => {
+    const now = Date.now();
+    const currentStatsV = deps.statsVersion?.value ?? 0;
+    const hit = readCache.get(key);
+    if (hit && hit.statsV === currentStatsV && now - hit.at < READ_CACHE_TTL_MS) {
+      res.json(hit.data);
+      return;
+    }
+    const data = compute();
+    readCache.set(key, { at: now, statsV: currentStatsV, data });
+    res.json(data);
+  };
+
   // -------------------------------------------------------------------------
   // Providers
   // -------------------------------------------------------------------------
@@ -760,8 +808,29 @@ export function createAdminRouter(deps: AdminDeps): Router {
     store.all<{ id: string }>('SELECT id FROM routes WHERE provider_id = ?', providerId).map((r) => r.id);
 
   router.get('/providers', (_req, res) => {
-    const rows = store.all<ProviderRow>('SELECT * FROM providers ORDER BY created_at DESC');
-    res.json(rows.map((row) => providerDto(deps, row)));
+    cachedJson('providers', () => {
+      const rows = store.all<ProviderRow>('SELECT * FROM providers ORDER BY created_at DESC');
+      const aggRows = store.all<TpsAggregateRow & CacheAggregateRow & { provider_id: string }>(
+        `SELECT provider_id, ${TPS_SELECT_COLUMNS}, ${CACHE_SELECT_COLUMNS}
+           FROM request_logs INDEXED BY idx_logs_created
+          WHERE created_at >= ? AND provider_id IS NOT NULL
+          GROUP BY provider_id`,
+        Date.now() - 24 * 3_600_000,
+      );
+      const aggByProvider = new Map(aggRows.map((r) => [r.provider_id, r]));
+      const routeIdsByProvider = new Map<string, string[]>();
+      for (const r of store.all<{ id: string; provider_id: string }>('SELECT id, provider_id FROM routes')) {
+        const list = routeIdsByProvider.get(r.provider_id) ?? [];
+        list.push(r.id);
+        routeIdsByProvider.set(r.provider_id, list);
+      }
+      return rows.map((row) =>
+        providerDto(deps, row, {
+          agg: aggByProvider.get(row.id),
+          routeIds: routeIdsByProvider.get(row.id) ?? [],
+        }),
+      );
+    }, res);
   });
 
   router.post('/providers', (req, res) => {
@@ -890,7 +959,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
     }
     const probe = buildProviderProbe(resolved);
     try {
-      const response = await fetch(probe.url, { headers: probe.headers, signal: AbortSignal.timeout(10_000) });
+      const response = await (deps.fetchUpstream ?? fetch)(probe.url, { headers: probe.headers, signal: AbortSignal.timeout(10_000) });
       const text = await response.text();
       const latencyMs = Date.now() - started;
       if (!response.ok) {
@@ -930,7 +999,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
     }
     const probe = buildProviderProbe(resolved);
     try {
-      const response = await fetch(probe.url, { headers: probe.headers, signal: AbortSignal.timeout(10_000) });
+      const response = await (deps.fetchUpstream ?? fetch)(probe.url, { headers: probe.headers, signal: AbortSignal.timeout(10_000) });
       const text = await response.text();
       if (!response.ok) {
         throw new HttpError(502, `获取上游模型列表失败：${probeErrorMessage(response.status, text)}`, 'upstream_error');
@@ -1520,7 +1589,11 @@ export function createAdminRouter(deps: AdminDeps): Router {
   });
 
   router.get('/stats', (req, res) => {
-    const rangeKey = typeof req.query.range === 'string' ? req.query.range : '24h';
+    const rangeParam = typeof req.query.range === 'string' ? req.query.range : '24h';
+    cachedJson(`stats:${rangeParam}`, () => computeStatsPayload(rangeParam), res);
+  });
+
+  const computeStatsPayload = (rangeKey: string): Record<string, unknown> => {
     const ranges = {
       '24h': { bucketMs: 60 * 60 * 1000, buckets: 24 },
       '7d': { bucketMs: 24 * 60 * 60 * 1000, buckets: 7 },
@@ -1532,60 +1605,67 @@ export function createAdminRouter(deps: AdminDeps): Router {
     const endBucket = Math.floor(now / bucketMs) * bucketMs;
     const start = endBucket - (buckets - 1) * bucketMs;
 
-    const totalsRow = store.get<{
-      requests: number;
-      successes: number;
-      avg_latency: number | null;
-      prompt_tokens: number;
-      completion_tokens: number;
-      total_tokens: number;
-      cost_usd: number;
-      unpriced_requests: number;
-    } & CacheAggregateRow>(
-      `SELECT COUNT(*) AS requests,
-              COALESCE(SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END), 0) AS successes,
-              AVG(latency_ms) AS avg_latency,
-              COALESCE(SUM(COALESCE(prompt_tokens, 0)), 0) AS prompt_tokens,
-              COALESCE(SUM(COALESCE(completion_tokens, 0)), 0) AS completion_tokens,
-              COALESCE(SUM(COALESCE(total_tokens, 0)), 0) AS total_tokens,
-              COALESCE(SUM(COALESCE(cost_usd, 0)), 0) AS cost_usd,
-              COALESCE(SUM(CASE WHEN cost_usd IS NULL AND success = 1 AND COALESCE(total_tokens, 0) > 0 THEN 1 ELSE 0 END), 0) AS unpriced_requests,
-              ${CACHE_SELECT_COLUMNS}
-         FROM request_logs WHERE created_at >= ?`,
-      start,
-    ) ?? { requests: 0, successes: 0, avg_latency: null, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cost_usd: 0, unpriced_requests: 0, cached_tokens: 0, cache_write_tokens: 0, cache_prompt_tokens: 0, cache_requests: 0 };
-    const totalsCache = cacheSummary(totalsRow);
-    const requests = Number(totalsRow.requests);
-    const successes = Number(totalsRow.successes);
-    const errors = requests - successes;
-
+    // Single window pass over idx_logs_created computes bucket series AND all totals sums in JS.
     const seriesRows = store.all<{
       bucket: number;
       requests: number;
       successes: number;
       errors: number;
       avg_latency: number | null;
+      latency_sum: number;
+      prompt_tokens: number;
+      completion_tokens: number;
       tokens: number;
       cost_usd: number;
+      unpriced_requests: number;
       cached_tokens: number;
+      cache_write_tokens: number;
       cache_prompt_tokens: number;
+      cache_requests: number;
     }>(
       `SELECT CAST(created_at / ? AS INTEGER) AS bucket,
               COUNT(*) AS requests,
               COALESCE(SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END), 0) AS successes,
               COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0) AS errors,
               AVG(latency_ms) AS avg_latency,
+              COALESCE(SUM(latency_ms), 0) AS latency_sum,
+              COALESCE(SUM(COALESCE(prompt_tokens, 0)), 0) AS prompt_tokens,
+              COALESCE(SUM(COALESCE(completion_tokens, 0)), 0) AS completion_tokens,
               COALESCE(SUM(COALESCE(total_tokens, 0)), 0) AS tokens,
               COALESCE(SUM(COALESCE(cost_usd, 0)), 0) AS cost_usd,
+              COALESCE(SUM(CASE WHEN cost_usd IS NULL AND success = 1 AND COALESCE(total_tokens, 0) > 0 THEN 1 ELSE 0 END), 0) AS unpriced_requests,
               COALESCE(SUM(COALESCE(cached_tokens, 0)), 0) AS cached_tokens,
-              COALESCE(SUM(CASE WHEN cached_tokens IS NOT NULL THEN COALESCE(prompt_tokens, 0) ELSE 0 END), 0) AS cache_prompt_tokens
-         FROM request_logs
+              COALESCE(SUM(COALESCE(cache_write_tokens, 0)), 0) AS cache_write_tokens,
+              COALESCE(SUM(CASE WHEN cached_tokens IS NOT NULL THEN COALESCE(prompt_tokens, 0) ELSE 0 END), 0) AS cache_prompt_tokens,
+              COALESCE(SUM(CASE WHEN cached_tokens IS NOT NULL THEN 1 ELSE 0 END), 0) AS cache_requests
+         FROM request_logs INDEXED BY idx_logs_created
         WHERE created_at >= ?
         GROUP BY bucket
         ORDER BY bucket ASC`,
       bucketMs,
       start,
     );
+    const sumOf = (pick: (r: (typeof seriesRows)[number]) => number): number =>
+      seriesRows.reduce((acc, r) => acc + Number(pick(r)), 0);
+    const totalRequests = sumOf((r) => r.requests);
+    const totalsRow = {
+      requests: totalRequests,
+      successes: sumOf((r) => r.successes),
+      avg_latency: totalRequests > 0 ? sumOf((r) => r.latency_sum) / totalRequests : null,
+      prompt_tokens: sumOf((r) => r.prompt_tokens),
+      completion_tokens: sumOf((r) => r.completion_tokens),
+      total_tokens: sumOf((r) => r.tokens),
+      cost_usd: sumOf((r) => r.cost_usd),
+      unpriced_requests: sumOf((r) => r.unpriced_requests),
+      cached_tokens: sumOf((r) => r.cached_tokens),
+      cache_write_tokens: sumOf((r) => r.cache_write_tokens),
+      cache_prompt_tokens: sumOf((r) => r.cache_prompt_tokens),
+      cache_requests: sumOf((r) => r.cache_requests),
+    };
+    const totalsCache = cacheSummary(totalsRow);
+    const requests = Number(totalsRow.requests);
+    const successes = Number(totalsRow.successes);
+    const errors = requests - successes;
     const seriesMap = new Map(seriesRows.map((row) => [Number(row.bucket), row]));
     const series = Array.from({ length: buckets }, (_, index) => {
       const bucket = start + index * bucketMs;
@@ -1617,7 +1697,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
               COALESCE(SUM(COALESCE(total_tokens, 0)), 0) AS tokens,
               COALESCE(SUM(COALESCE(cost_usd, 0)), 0) AS cost_usd,
               ${CACHE_SELECT_COLUMNS}
-         FROM request_logs WHERE created_at >= ?
+         FROM request_logs INDEXED BY idx_logs_created WHERE created_at >= ?
         GROUP BY model ORDER BY requests DESC, model ASC LIMIT 8`,
       start,
     );
@@ -1640,25 +1720,32 @@ export function createAdminRouter(deps: AdminDeps): Router {
               COALESCE(SUM(COALESCE(cost_usd, 0)), 0) AS cost_usd,
               ${TPS_SELECT_COLUMNS},
               ${CACHE_SELECT_COLUMNS}
-         FROM request_logs WHERE created_at >= ? AND provider_id IS NOT NULL
+         FROM request_logs INDEXED BY idx_logs_created WHERE created_at >= ? AND provider_id IS NOT NULL
         GROUP BY provider_id, provider_name ORDER BY requests DESC LIMIT 200`,
       start,
     );
 
-    const providerCounts = store.get<{ total: number; enabled: number }>(
-      'SELECT COUNT(*) AS total, COALESCE(SUM(enabled), 0) AS enabled FROM providers',
-    ) ?? { total: 0, enabled: 0 };
-    const modelCounts = store.get<{ total: number; enabled: number }>(
-      'SELECT COUNT(*) AS total, COALESCE(SUM(enabled), 0) AS enabled FROM models',
-    ) ?? { total: 0, enabled: 0 };
-    const keyCounts = store.get<{ total: number; enabled: number }>(
-      'SELECT COUNT(*) AS total, COALESCE(SUM(enabled), 0) AS enabled FROM api_keys',
-    ) ?? { total: 0, enabled: 0 };
-    const routeCounts = store.get<{ total: number; enabled: number }>(
-      'SELECT COUNT(*) AS total, COALESCE(SUM(enabled), 0) AS enabled FROM routes',
-    ) ?? { total: 0, enabled: 0 };
+    const combinedCounts = store.get<{
+      p_total: number; p_enabled: number; m_total: number; m_enabled: number;
+      k_total: number; k_enabled: number; r_total: number; r_enabled: number; p_degraded: number;
+    }>(
+      `SELECT
+        (SELECT COUNT(*) FROM providers) AS p_total,
+        (SELECT COALESCE(SUM(enabled), 0) FROM providers) AS p_enabled,
+        (SELECT COUNT(*) FROM models) AS m_total,
+        (SELECT COALESCE(SUM(enabled), 0) FROM models) AS m_enabled,
+        (SELECT COUNT(*) FROM api_keys) AS k_total,
+        (SELECT COALESCE(SUM(enabled), 0) FROM api_keys) AS k_enabled,
+        (SELECT COUNT(*) FROM routes) AS r_total,
+        (SELECT COALESCE(SUM(enabled), 0) FROM routes) AS r_enabled,
+        (SELECT COUNT(*) FROM providers WHERE degraded_at IS NOT NULL AND enabled = 1) AS p_degraded`,
+    )!;
+    const providerCounts = { total: combinedCounts.p_total, enabled: combinedCounts.p_enabled };
+    const modelCounts = { total: combinedCounts.m_total, enabled: combinedCounts.m_enabled };
+    const keyCounts = { total: combinedCounts.k_total, enabled: combinedCounts.k_enabled };
+    const routeCounts = { total: combinedCounts.r_total, enabled: combinedCounts.r_enabled };
 
-    res.json({
+    return {
       range,
       generatedAt: new Date(now).toISOString(),
       windowStart: new Date(start).toISOString(),
@@ -1704,9 +1791,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
       counts: {
         providers: Number(providerCounts.total),
         enabledProviders: Number(providerCounts.enabled),
-        degradedProviders: deps.store.get<{ count: number }>(
-          'SELECT COUNT(*) AS count FROM providers WHERE degraded_at IS NOT NULL AND enabled = 1',
-        )?.count ?? 0,
+        degradedProviders: Number(combinedCounts.p_degraded),
         models: Number(modelCounts.total),
         enabledModels: Number(modelCounts.enabled),
         routes: Number(routeCounts.total),
@@ -1714,8 +1799,8 @@ export function createAdminRouter(deps: AdminDeps): Router {
         apiKeys: Number(keyCounts.total),
         enabledApiKeys: Number(keyCounts.enabled),
       },
-    });
-  });
+    };
+  };
 
   const catalogSummary = () => {
     const catalog = deps.pricingCatalog;
@@ -1742,7 +1827,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
   };
 
   router.get('/pricing/openrouter/status', (_req, res) => {
-    res.json(catalogSummary());
+    cachedJson('or_status', catalogSummary, res);
   });
 
   router.post('/pricing/openrouter/sync', async (_req, res, next) => {

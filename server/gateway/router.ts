@@ -157,7 +157,19 @@ export function loadCandidates(
   health: HealthRegistry,
   modelId: string,
   now = Date.now(),
+  cache?: import('./lookup-cache.js').GatewayLookupCache,
 ): RouteCandidate[] {
+  if (cache) {
+    const cachedPairs = cache.getCandidatePairs(modelId, now);
+    if (cachedPairs) {
+      return cachedPairs.map(({ route, provider }) => ({
+        route,
+        provider,
+        coolingDown: health.isCoolingDown(route.id, now),
+        cooldownUntil: health.cooldownUntil(route.id),
+      }));
+    }
+  }
   const rows = store.all<RouteRow & { p_type: ProviderRow['type']; p_enabled: number }>(
     `SELECT r.*, p.type AS p_type, p.enabled AS p_enabled
        FROM routes r
@@ -166,25 +178,33 @@ export function loadCandidates(
       ORDER BY r.priority ASC, r.created_at ASC`,
     modelId,
   );
-  const providerCache = new Map<string, ProviderRow>();
+  // Batch-load provider rows in a single query (eliminates per-provider N+1 lookups).
+  const uniqueProviderIds = [...new Set(rows.map((r) => r.provider_id))];
+  const providerMap = new Map<string, ProviderRow>();
+  if (uniqueProviderIds.length > 0) {
+    const placeholders = uniqueProviderIds.map(() => '?').join(', ');
+    const providerRows = store.all<ProviderRow>(
+      `SELECT * FROM providers WHERE id IN (${placeholders})`,
+      ...uniqueProviderIds,
+    );
+    for (const p of providerRows) providerMap.set(p.id, p);
+  }
+  const pairs: Array<{ route: RouteRow; provider: ProviderRow }> = [];
   const candidates: RouteCandidate[] = [];
   for (const row of rows) {
-    let provider = providerCache.get(row.provider_id);
-    if (!provider) {
-      const found = store.all<ProviderRow>('SELECT * FROM providers WHERE id = ?', row.provider_id)[0];
-      if (found) {
-        provider = found;
-        providerCache.set(row.provider_id, provider);
-      }
-    }
+    const provider = providerMap.get(row.provider_id);
     if (!provider) continue;
     const { p_type: _pType, p_enabled: _pEnabled, ...route } = row;
+    pairs.push({ route, provider });
     candidates.push({
       route,
       provider,
       coolingDown: health.isCoolingDown(route.id, now),
       cooldownUntil: health.cooldownUntil(route.id),
     });
+  }
+  if (cache) {
+    cache.setCandidatePairs(modelId, pairs.map((p) => ({ route: { ...p.route }, provider: { ...p.provider } })), now);
   }
   return candidates;
 }

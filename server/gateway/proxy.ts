@@ -40,6 +40,8 @@ import { orderCandidates, type InflightTracker, type RouteCandidate, type RoundR
 import { extractOpenAIUsage, OpenAIStreamTracker, sseData, type Usage } from './sse.js';
 import { computeUsageCostUsd, resolvePrice } from '../pricing.js';
 import type { OpenRouterCatalog } from '../openrouter-pricing.js';
+import { fallbackUpstreamFetch, type UpstreamFetch } from './http-agent.js';
+import type { GatewayLookupCache } from './lookup-cache.js';
 
 const MAX_ERROR_BODY = 64 * 1024;
 const MAX_JSON_BODY = 32 * 1024 * 1024;
@@ -53,6 +55,9 @@ export interface GatewayDeps {
   inflight: InflightTracker;
   config: AppConfig;
   pricingCatalog?: OpenRouterCatalog;
+  fetchUpstream?: UpstreamFetch;
+  lookupCache?: GatewayLookupCache;
+  statsVersion?: { value: number };
 }
 
 export interface ProxyContext {
@@ -203,10 +208,10 @@ async function runAttempt(
     let upstream: Response;
     arm();
     try {
-      upstream = await fetch(payload.url, {
+      upstream = await (deps.fetchUpstream ?? fallbackUpstreamFetch)(payload.url, {
         method: 'POST',
         headers: payload.headers,
-        body: JSON.stringify(payload.body),
+        body: payload.body && typeof payload.body === 'object' ? stringifyAttemptBody(payload.body as Record<string, unknown>, ctx.body) : JSON.stringify(payload.body),
         signal: controller.signal,
       });
     } catch (error) {
@@ -484,19 +489,90 @@ export interface LogInput {
   requestId: string;
 }
 
+
+/**
+ * Serializes per-attempt body; when non-model keys (including their exact order and shallow
+ * Object.is values) match the previous template, reuses it via exact quoted-token replacement.
+ * Output is byte-identical to JSON.stringify(body).
+ */
+const bodyTemplateCache = new WeakMap<object, { sample: Record<string, unknown>; keys: string[]; token: string; template: string }>();
+
+export function stringifyAttemptBody(body: Record<string, unknown>, cacheKey: object): string {
+  const cached = bodyTemplateCache.get(cacheKey);
+  if (cached && Object.prototype.hasOwnProperty.call(body, 'model')) {
+    const a = cached.sample;
+    const bKeys = Object.keys(body);
+    let same = bKeys.length === cached.keys.length;
+    if (same) {
+      for (let idx = 0; idx < bKeys.length; idx += 1) {
+        const k = bKeys[idx];
+        if (k === 'model') continue;
+        if (cached.keys[idx] !== k || !Object.is(a[k], body[k])) {
+          same = false;
+          break;
+        }
+      }
+    }
+    if (same) {
+      return cached.template.replace(cached.token, JSON.stringify(body.model ?? null));
+    }
+  }
+
+  const out = JSON.stringify(body);
+  if (body && typeof body === 'object' && typeof body.model === 'string') {
+    const token = `"prism_model_slot_${Math.random().toString(36).slice(2)}_${Date.now()}"`;
+    const modelJson = JSON.stringify(body.model);
+    const modelPos = findTopLevelModelValuePos(out);
+    if (modelPos !== -1 && !out.includes(token)) {
+      const template = out.slice(0, modelPos) + token + out.slice(modelPos + modelJson.length);
+      bodyTemplateCache.set(cacheKey, { sample: { ...body }, keys: Object.keys(body), token, template });
+    }
+  }
+  return out;
+}
+
+/** Finds offset of top-level "model" string value in JSON text (string-escape aware). */
+function findTopLevelModelValuePos(serialized: string): number {
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < serialized.length; i += 1) {
+    const ch = serialized[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') {
+      if (depth === 1 && serialized.startsWith('"model":', i)) {
+        const j = i + '"model":'.length;
+        return serialized[j] === '"' ? j : -1;
+      }
+      inStr = true;
+      continue;
+    }
+    if (ch === '{' || ch === '[') depth += 1;
+    else if (ch === '}' || ch === ']') depth -= 1;
+  }
+  return -1;
+}
+
 export function writeLog(deps: GatewayDeps, input: LogInput): void {
   try {
     let costUsd: number | null = null;
     if (input.success && input.usage) {
-      const modelRow = deps.store.get<{
-        price_input: number | null;
-        price_output: number | null;
-        price_cache_read: number | null;
-        price_cache_write: number | null;
-      }>(
-        'SELECT price_input, price_output, price_cache_read, price_cache_write FROM models WHERE name = ?',
-        input.modelName,
-      );
+      const modelRow = deps.lookupCache
+        ? deps.lookupCache.getModelByName(deps.store, input.modelName)
+        : deps.store.get<{
+            price_input: number | null;
+            price_output: number | null;
+            price_cache_read: number | null;
+            price_cache_write: number | null;
+          }>(
+            'SELECT price_input, price_output, price_cache_read, price_cache_write FROM models WHERE name = ?',
+            input.modelName,
+          );
       const price = resolvePrice(modelRow, input.upstreamModel, input.modelName, deps.pricingCatalog);
       costUsd = computeUsageCostUsd(input.usage, price);
     }
@@ -526,6 +602,7 @@ export function writeLog(deps: GatewayDeps, input: LogInput): void {
       api_key_id: input.apiKey?.id ?? null,
       api_key_name: input.apiKey?.name ?? null,
     });
+    if (deps.statsVersion) deps.statsVersion.value += 1;
   } catch (error) {
     console.error('[prism] failed to write request log:', errorMessage(error));
   }

@@ -112,7 +112,7 @@ function stringsToChunks(lines: AsyncIterable<string>): AsyncGenerator<Record<st
 }
 
 /** Creates a fetch runner with idle timeout that can be re-armed while streaming. */
-function makeTimedFetch(timeoutMs: number) {
+function makeTimedFetch(timeoutMs: number, fetchImpl?: import('./http-agent.js').UpstreamFetch) {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let timedOut = false;
@@ -136,7 +136,8 @@ function makeTimedFetch(timeoutMs: number) {
     async fetch(url: string, headers: Record<string, string>, body: unknown): Promise<Response> {
       arm();
       try {
-        const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
+        const doFetch = fetchImpl ?? fetch;
+        const res = await doFetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
         return res;
       } catch (error) {
         clear();
@@ -228,7 +229,7 @@ export async function dispatchResponses(
       }
 
       const timeoutMs = candidate.provider.timeout_ms || deps.config.upstreamTimeoutMs;
-      const timer = makeTimedFetch(timeoutMs);
+      const timer = makeTimedFetch(timeoutMs, deps.fetchUpstream);
       const onClose = () => {
         if (!ctx.res.writableEnded) timer.controller.abort();
       };
@@ -647,7 +648,7 @@ export async function dispatchImagesGenerations(
       }
 
       const timeoutMs = candidate.provider.timeout_ms || deps.config.upstreamTimeoutMs;
-      const timer = makeTimedFetch(timeoutMs);
+      const timer = makeTimedFetch(timeoutMs, deps.fetchUpstream);
       const baseUrl = resolved.row.base_url
         .trim()
         .replace(/\/+$/, '')

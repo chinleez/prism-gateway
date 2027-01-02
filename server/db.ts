@@ -226,6 +226,7 @@ CREATE INDEX IF NOT EXISTS idx_routes_provider ON routes(provider_id);
 CREATE INDEX IF NOT EXISTS idx_logs_created ON request_logs(created_at);
 CREATE INDEX IF NOT EXISTS idx_logs_model ON request_logs(model);
 CREATE INDEX IF NOT EXISTS idx_logs_provider ON request_logs(provider_id);
+CREATE INDEX IF NOT EXISTS idx_logs_provider_created ON request_logs(provider_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
 `;
 

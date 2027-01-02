@@ -132,7 +132,9 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
       return;
     }
 
-    const row = deps.store.get<ApiKeyRow>('SELECT * FROM api_keys WHERE key_hash = ?', sha256Hex(token));
+    const row = deps.lookupCache
+      ? deps.lookupCache.getApiKeyByHash(deps.store, sha256Hex(token))
+      : deps.store.get<ApiKeyRow>('SELECT * FROM api_keys WHERE key_hash = ?', sha256Hex(token));
     if (!row) {
       sendGatewayError(res, 401, 'API Key 无效或已被删除。', 'authentication_error', 'invalid_api_key');
       return;
@@ -278,8 +280,10 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
       denyDisallowedModel(res, modelName);
       return { denied: true };
     }
-    const model = deps.store.get<ModelRow>('SELECT * FROM models WHERE name = ? AND enabled = 1', modelName);
-    if (!model) {
+    const model = deps.lookupCache
+      ? deps.lookupCache.getModelByName(deps.store, modelName)
+      : deps.store.get<ModelRow>('SELECT * FROM models WHERE name = ? AND enabled = 1', modelName);
+    if (!model || !model.enabled) {
       sendGatewayError(
         res,
         404,
@@ -326,7 +330,7 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
     if (!('model' in found)) return;
     const { model } = found;
 
-    const candidates = loadCandidates(deps.store, deps.health, model.id);
+    const candidates = loadCandidates(deps.store, deps.health, model.id, Date.now(), deps.lookupCache);
     if (candidates.length === 0) {
       const degradedCount = countDegradedLines(deps.store, model.id);
       const message =
@@ -377,7 +381,7 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
     if (!('model' in found)) return;
     const { model } = found;
 
-    const allCandidates = loadCandidates(deps.store, deps.health, model.id);
+    const allCandidates = loadCandidates(deps.store, deps.health, model.id, Date.now(), deps.lookupCache);
     const eligible = allCandidates.filter((candidate) => candidate.provider.type === 'openai');
     if (eligible.length === 0) {
       const degradedOpenAI = countDegradedLines(deps.store, model.id, 'openai');
@@ -425,7 +429,7 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
     const { model } = found;
     const stream = payload.stream === true && !compact;
 
-    const allCandidates = loadCandidates(deps.store, deps.health, model.id);
+    const allCandidates = loadCandidates(deps.store, deps.health, model.id, Date.now(), deps.lookupCache);
     const candidates = compact ? allCandidates.filter((c) => c.provider.type === 'openai') : allCandidates;
     if (compact && allCandidates.length > 0 && candidates.length === 0) {
       sendGatewayError(res, 400, 'Responses compact 目前只支持 OpenAI 兼容类型的线路。', 'invalid_request_error', 'unsupported_endpoint', null);
@@ -477,7 +481,7 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
     if (!('model' in found)) return;
     const { model } = found;
 
-    const allCandidates = loadCandidates(deps.store, deps.health, model.id);
+    const allCandidates = loadCandidates(deps.store, deps.health, model.id, Date.now(), deps.lookupCache);
     const eligible = allCandidates.filter((candidate) => candidate.provider.type === 'openai');
     if (eligible.length === 0) {
       const message =
@@ -529,7 +533,7 @@ export function createGatewayRouter(deps: GatewayDeps): Router {
     if (!('model' in found)) return;
     const { model } = found;
 
-    const candidates = loadCandidates(deps.store, deps.health, model.id);
+    const candidates = loadCandidates(deps.store, deps.health, model.id, Date.now(), deps.lookupCache);
     if (candidates.length === 0) {
       const degradedCount = countDegradedLines(deps.store, model.id);
       const message =

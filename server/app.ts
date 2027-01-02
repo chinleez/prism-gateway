@@ -12,6 +12,8 @@ import { HealthRegistry } from './gateway/health.js';
 import { AccountRecoveryManager } from './gateway/recovery.js';
 import { InflightTracker, RoundRobinCounters } from './gateway/router.js';
 import { OpenRouterCatalog } from './openrouter-pricing.js';
+import { createUpstreamHttp } from './gateway/http-agent.js';
+import { GatewayLookupCache } from './gateway/lookup-cache.js';
 import { HttpError, sendAdminError, sendOpenAIError } from './http.js';
 import { UpdateManager } from './update.js';
 import { anthropicErrorTypeFromStatus, sendAnthropicError } from './gateway/openai-to-anthropic.js';
@@ -78,7 +80,9 @@ export function createApp(overrides: Partial<AppConfig> = {}): AppInstance {
   const health = new HealthRegistry(config.breakerThreshold, config.breakerCooldownMs);
   const roundRobin = new RoundRobinCounters();
   const inflight = new InflightTracker();
-  const recovery = new AccountRecoveryManager({ store, box, health, config });
+  const upstreamHttp = createUpstreamHttp();
+  const lookupCache = new GatewayLookupCache();
+  const recovery = new AccountRecoveryManager({ store, box, health, config, fetchImpl: upstreamHttp.fetch, lookupCache });
   recovery.start();
 
   const app = express();
@@ -100,7 +104,8 @@ export function createApp(overrides: Partial<AppConfig> = {}): AppInstance {
 
   const updates = new UpdateManager({ dataDir: config.dataDir });
   const pricingCatalog = new OpenRouterCatalog(store);
-  const deps = { store, box, health, roundRobin, inflight, recovery, updates, config, pricingCatalog };
+  const statsVersion = { value: 0 };
+  const deps = { store, box, health, roundRobin, inflight, recovery, updates, config, pricingCatalog, fetchUpstream: upstreamHttp.fetch, lookupCache, statsVersion };
 
   // Background OpenRouter catalog auto-sync (stale > 24h), silent offline fallback to cached snapshot.
   let priceSyncTimer: ReturnType<typeof setInterval> | null = null;
@@ -209,6 +214,7 @@ export function createApp(overrides: Partial<AppConfig> = {}): AppInstance {
       if (initialPriceSyncTimer) clearTimeout(initialPriceSyncTimer);
       updates.close();
       recovery.close();
+      upstreamHttp.close();
       store.close();
     },
   };
