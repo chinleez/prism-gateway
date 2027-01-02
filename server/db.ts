@@ -3,6 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { hashPassword } from './crypto.js';
 import type { AppConfig } from './config.js';
+import { computeUsageCostUsd, resolvePrice } from './pricing.js';
 
 export type ProviderType = 'openai' | 'anthropic';
 export type RoutingStrategy = 'priority' | 'weighted' | 'round_robin';
@@ -282,6 +283,51 @@ export class Store {
     ]);
     // Backfill historical rows so non-stream TPS can still be computed from recorded latency.
     this.db.exec('UPDATE request_logs SET upstream_latency_ms = latency_ms WHERE upstream_latency_ms IS NULL');
+    this.backfillMissingCosts();
+  }
+
+  /**
+   * Fills cost_usd for historical successful rows that have usage tokens but no recorded cost yet.
+   * Never touches rows that already have a cost_usd value.
+   */
+  backfillMissingCosts(): void {
+    const rows = this.all<{
+      id: number;
+      model: string;
+      upstream_model: string | null;
+      prompt_tokens: number;
+      completion_tokens: number | null;
+      cached_tokens: number | null;
+      cache_write_tokens: number | null;
+    }>(
+      `SELECT id, model, upstream_model, prompt_tokens, completion_tokens, cached_tokens, cache_write_tokens
+         FROM request_logs
+        WHERE cost_usd IS NULL AND success = 1 AND prompt_tokens IS NOT NULL AND COALESCE(total_tokens, 0) > 0`,
+    );
+    if (rows.length === 0) return;
+    const modelsByName = new Map(this.all<ModelRow>('SELECT * FROM models').map((m) => [m.name.toLowerCase(), m]));
+    const stmt = this.db.prepare('UPDATE request_logs SET cost_usd = ? WHERE id = ? AND cost_usd IS NULL');
+    this.db.exec('BEGIN');
+    try {
+      for (const row of rows) {
+        const m = modelsByName.get(row.model.toLowerCase());
+        const price = resolvePrice(m, row.upstream_model, row.model);
+        const cost = computeUsageCostUsd(
+          {
+            prompt_tokens: row.prompt_tokens,
+            completion_tokens: row.completion_tokens ?? 0,
+            cached_tokens: row.cached_tokens,
+            cache_write_tokens: row.cache_write_tokens,
+          },
+          price,
+        );
+        if (cost !== null) stmt.run(cost, row.id);
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   all<T>(sql: string, ...params: DbParam[]): T[] {

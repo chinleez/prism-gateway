@@ -146,3 +146,54 @@ describe('token cost billing & aggregation (integration)', () => {
     expect(lookup.data.match.price.input).toBe(0.28);
   });
 });
+
+describe('historical cost backfill on startup', () => {
+  it('backfills cost_usd for legacy NULL rows on reopen and keeps truly unpriced models null', async () => {
+    const mock = await startMock((req, res) => {
+      sendJson(res, 200, {
+        id: 'c1', object: 'chat.completion', created: 1, model: 'gpt-4o',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1000, completion_tokens: 200, total_tokens: 1200, prompt_tokens_details: { cached_tokens: 400 } },
+      });
+    });
+    cleanups.push(() => mock.close());
+
+    const app = await startTestApp();
+    cleanups.push(async () => {});
+    await app.login();
+    const provider = await app.createProvider({ name: 'BackfillP', type: 'openai', baseUrl: mock.url, apiKey: 'k' });
+    const m = await app.admin('POST', '/models', { name: 'gpt-4o' });
+    await app.admin('POST', `/models/${m.data.id}/routes`, { providerId: provider.id, upstreamModel: 'gpt-4o' });
+    const { key } = await app.createKey({ name: 'k' });
+
+    const r = await app.v1('POST', '/chat/completions', { key, body: { model: 'gpt-4o', messages: [{ role: 'user', content: 'hi' }] } });
+    expect(r.status).toBe(200);
+
+    // Simulate a pre-upgrade log row with cost_usd NULL and an unpriceable legacy row.
+    app.instance.store.run(
+      `INSERT INTO request_logs (request_id, created_at, model, endpoint, upstream_model, status_code, success, latency_ms, prompt_tokens, completion_tokens, total_tokens, cached_tokens, stream, attempts)
+       VALUES ('legacy-1', ?, 'gpt-4o', 'chat.completions', 'gpt-4o', 200, 1, 10, 1000, 200, 1200, 400, 0, 1)`,
+      Date.now(),
+    );
+    app.instance.store.run(
+      `INSERT INTO request_logs (request_id, created_at, model, endpoint, upstream_model, status_code, success, latency_ms, prompt_tokens, completion_tokens, total_tokens, stream, attempts)
+       VALUES ('legacy-unknown', ?, 'totally-unknown-xyz', 'chat.completions', 'totally-unknown-xyz', 200, 1, 10, 1000, 200, 1200, 0, 1)`,
+      Date.now(),
+    );
+
+    (app as any).server.closeAllConnections();
+    await new Promise<void>((resolve) => (app as any).server.close(() => resolve()));
+    app.instance.close();
+    const { Store } = await import('../server/db.js');
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const dataDir = app.dataDir;
+    const reopened = new Store(path.join(dataDir, 'gateway.db'));
+    const legacy = reopened.get<{ cost_usd: number | null }>("SELECT cost_usd FROM request_logs WHERE request_id = 'legacy-1'");
+    const unknown = reopened.get<{ cost_usd: number | null }>("SELECT cost_usd FROM request_logs WHERE request_id = 'legacy-unknown'");
+    expect(legacy?.cost_usd).toBeCloseTo(0.004, 10);
+    expect(unknown?.cost_usd).toBeNull();
+    reopened.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+});
