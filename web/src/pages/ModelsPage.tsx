@@ -177,11 +177,6 @@ function ModelFormModal({
         if (!busy) onClose();
       }}
       title={model ? '编辑模型' : '新建模型'}
-      description={
-        model
-          ? '修改对外模型名会立即影响客户端调用；已有 API 密钥中的模型限制会同步更新。'
-          : '对外模型名是客户端在请求中填写的 model 字段，之后可以为它添加一条或多条上游线路。'
-      }
       footer={
         <>
           <button type="button" className="btn btn-secondary" onClick={onClose} disabled={busy}>
@@ -430,14 +425,6 @@ function RouteFormModal({
         if (!busy) onClose();
       }}
       title={route ? '编辑线路' : '添加线路'}
-      description={
-        model ? (
-          <>
-            模型 <span className="font-mono text-slate-300">{model.name}</span>{' '}
-            将按所选策略把请求发送到这条上游线路。
-          </>
-        ) : undefined
-      }
       footer={
         <>
           <button type="button" className="btn btn-secondary" onClick={onClose} disabled={busy}>
@@ -786,7 +773,6 @@ export default function ModelsPage() {
       <PageHeader
         title="模型与线路"
         eyebrow="Models & Routing"
-        description="一对多模型池：一个对外模型可挂多家供应商的不同上游线路；开启负载均衡后自动在多条线路间分摊流量并在失败时切换。"
         actions={
           <>
             <button
@@ -821,21 +807,19 @@ export default function ModelsPage() {
         <ErrorBanner message={error} onRetry={() => void load()} />
       )}
 
-      <div className="panel flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-4 py-3 text-xs">
+      <div
+        className="panel flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5 text-xs"
+        title="计费单价优先级：手动自定义单价 > OpenRouter 同步价目 > 内置兜底参考价"
+      >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-400">
-          <span className="font-medium text-slate-200">Token 价格来源</span>
-          <span className="text-slate-600">·</span>
-          <span>优先级：手动自定义单价 &gt; OpenRouter 实时价目 &gt; 内置兜底参考价</span>
-          <span className="text-slate-600">·</span>
+          <span className="font-medium text-slate-200">OpenRouter 价目</span>
           {orStatus?.syncedAt ? (
             <span className="text-teal-300/90">
-              OpenRouter 已缓存 {formatNumber(orStatus.count)} 个模型价目（{formatRelative(orStatus.syncedAt)}同步），本页{' '}
-              {orStatus.matchedModels} 个模型用 OpenRouter 实时价、{orStatus.customModels} 个手动定价
-              {orStatus.totalModels - orStatus.matchedModels - orStatus.customModels > 0 &&
-                `、${orStatus.totalModels - orStatus.matchedModels - orStatus.customModels} 个用兜底/未匹配`}
+              {formatNumber(orStatus.count)} 个模型（{formatRelative(orStatus.syncedAt)}同步）· 本页 {orStatus.matchedModels} 实时价
+              {orStatus.customModels > 0 ? `、${orStatus.customModels} 自定义` : ''}
             </span>
           ) : (
-            <span className="text-amber-200/90">尚未拉取 OpenRouter 价目，点右侧「立即同步」马上拉取最新价格</span>
+            <span className="text-amber-200/90">未同步</span>
           )}
         </div>
         <div className="flex items-center gap-3">
@@ -847,7 +831,7 @@ export default function ModelsPage() {
               label="每日自动同步 OpenRouter 价格"
               size="sm"
             />
-            <span>每日自动同步</span>
+            <span className="hidden sm:inline">自动同步</span>
           </div>
           <button
             type="button"
@@ -871,7 +855,6 @@ export default function ModelsPage() {
           <EmptyState
             icon={<Boxes className="h-5 w-5" />}
             title="还没有模型"
-            description="先创建一个对外模型名，再为它添加上游线路。客户端调用时只需要填写这个模型名，不需要关心背后是哪家供应商。"
             action={
               <button type="button" className="btn btn-primary" onClick={() => setModelModal({ open: true, model: null })}>
                 <Plus className="h-4 w-4" />

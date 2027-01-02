@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
-  Check,
   Clock,
   KeyRound,
   Pencil,
   Plus,
   RefreshCw,
-  ShieldAlert,
   Trash2,
 } from 'lucide-react';
 import { adminApi, getErrorMessage, getFieldErrors } from '../api';
@@ -162,11 +160,6 @@ function KeyFormModal({
         if (!busy) onClose();
       }}
       title={editing ? '编辑 API 密钥' : '创建 API 密钥'}
-      description={
-        editing
-          ? '可以修改名称、可用模型范围、限流与启用状态。密钥本身无法再次查看。'
-          : '创建后会生成一个以 sk-prism- 开头的密钥，完整内容只会显示一次，请妥善保存。'
-      }
       size="lg"
       footer={
         <>
@@ -476,7 +469,6 @@ export default function KeysPage() {
       <PageHeader
         title="API 密钥"
         eyebrow="API Keys"
-        description="客户端使用 sk-prism- 开头的密钥调用网关的 /v1 接口。完整密钥只在创建时显示一次，数据库仅保存哈希。"
         actions={
           <>
             <button
@@ -506,7 +498,6 @@ export default function KeysPage() {
           <EmptyState
             icon={<KeyRound className="h-5 w-5" />}
             title="还没有 API 密钥"
-            description="创建一个密钥，然后把客户端的 Base URL 指向网关的 /v1，就可以通过网关调用已配置的模型。"
             action={
               <button type="button" className="btn btn-primary" onClick={() => setModal({ open: true, apiKey: null })}>
                 <Plus className="h-4 w-4" />
@@ -522,10 +513,6 @@ export default function KeysPage() {
             <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
               <div className="text-xs text-slate-500">
                 共 {keys.length} 个密钥，{activeCount} 个可用
-              </div>
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-600">
-                <ShieldAlert className="h-3.5 w-3.5" />
-                密钥只在创建时显示一次
               </div>
             </div>
             {/* Mobile card list */}
@@ -729,18 +716,6 @@ export default function KeysPage() {
                 </tbody>
               </table>
             </div>
-          </div>
-          <div className="flex items-start gap-2 text-xs leading-relaxed text-slate-600">
-            <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>
-              客户端请求时携带请求头{' '}
-              <code className="rounded bg-black/35 px-1.5 py-0.5 font-mono text-[11px] text-slate-400">
-                Authorization: Bearer sk-prism-...
-              </code>
-              （也兼容{' '}
-              <code className="rounded bg-black/35 px-1.5 py-0.5 font-mono text-[11px] text-slate-400">x-api-key</code>
-              ）。如果密钥泄露，请立即停用或删除并重新创建。
-            </span>
           </div>
         </>
       )}

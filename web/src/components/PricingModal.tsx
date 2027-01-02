@@ -188,11 +188,16 @@ export default function PricingModal({ model, onClose, onSaved }: Props) {
         if (!busy) onClose();
       }}
       title={`Token 单价设置 · ${model.name}`}
-      description="单位：美元（USD）/ 每 100 万（1M）tokens。保存后立即对之后的新请求生效，历史请求费用不回溯修改。"
       size="lg"
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => void resetAuto()} disabled={busy}>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            title="清除手动单价，恢复按 OpenRouter 实时价目自动计费（仅影响之后的新请求）"
+            onClick={() => void resetAuto()}
+            disabled={busy}
+          >
             恢复自动价格
           </button>
           <div className="flex items-center gap-2">
@@ -293,9 +298,6 @@ export default function PricingModal({ model, onClose, onSaved }: Props) {
           <div className="text-xs text-slate-500">填写有效的输入与输出单价后可预览费用。</div>
         )}
 
-        <p className="text-[11.5px] leading-relaxed text-slate-500">
-          提示：输入与输出单价都留空保存即清除手动单价，恢复自动价格（优先使用 OpenRouter 同步价目）。费用按每条请求实际上报的 usage 在记账时刻逐笔计算，手动保存单价不会影响已记账的历史请求。
-        </p>
       </div>
     </Modal>
   );

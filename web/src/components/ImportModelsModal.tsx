@@ -278,11 +278,6 @@ export default function ImportModelsModal({ provider, onClose, onDone, onGoToMod
         if (!importing) onClose();
       }}
       title="批量拉取并导入模型"
-      description={
-        provider
-          ? `已从「${provider.name}」自动拉取模型列表，勾选要使用的模型即可一键创建对外模型与线路。`
-          : undefined
-      }
       size="xl"
       footer={footer}
     >

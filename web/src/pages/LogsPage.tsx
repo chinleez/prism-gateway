@@ -15,7 +15,6 @@ import {
   HttpStatusBadge,
   Modal,
   PageHeader,
-  ProviderTypeBadge,
   Segmented,
   Spinner,
   Toggle,
@@ -92,7 +91,7 @@ function LogDetailModal({
   ];
 
   return (
-    <Modal open onClose={onClose} title="请求详情" description={`请求日志 #${log.id}`} size="lg">
+    <Modal open onClose={onClose} title="请求详情" size="lg">
       <dl className="grid gap-x-6 gap-y-0 sm:grid-cols-2">
         {rows.map(([label, value]) => (
           <div key={label} className="flex items-start justify-between gap-4 border-b border-white/[0.05] py-2.5 last:border-b-0">
@@ -110,9 +109,6 @@ function LogDetailModal({
           </div>
         </div>
       )}
-      <p className="mt-4 text-[11px] leading-relaxed text-slate-600">
-        日志只记录调用元数据（模型、供应商、状态、耗时与 Token 用量），不保存对话内容或完整密钥。
-      </p>
     </Modal>
   );
 }
@@ -257,7 +253,6 @@ export default function LogsPage() {
       <PageHeader
         title="请求日志"
         eyebrow="Request Logs"
-        description="最近的 /v1 调用记录，包含实际命中的供应商、线路、状态码、耗时与 Token 用量。"
         actions={
           <>
             <div className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.025] px-3 py-1.5">
@@ -381,11 +376,6 @@ export default function LogsPage() {
             <EmptyState
               icon={<ScrollText className="h-5 w-5" />}
               title={hasActiveFilters ? '没有符合条件的请求记录' : '还没有请求记录'}
-              description={
-                hasActiveFilters
-                  ? '尝试调整筛选条件或重置筛选。'
-                  : '使用 API 密钥调用 /v1/chat/completions 或 /v1/embeddings 后，请求会出现在这里。'
-              }
               action={
                 hasActiveFilters ? (
                   <button type="button" className="btn btn-secondary btn-sm" onClick={resetFilters}>
@@ -565,17 +555,6 @@ export default function LogsPage() {
         ) : null}
       </section>
 
-      {providers.length > 0 && (
-        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600">
-          <span>已配置供应商：</span>
-          {providers.slice(0, 4).map((provider) => (
-            <span key={provider.id} className="inline-flex items-center gap-1.5 text-slate-500">
-              {provider.name}
-              <ProviderTypeBadge type={provider.type} />
-            </span>
-          ))}
-        </p>
-      )}
 
       <LogDetailModal log={selected} onClose={() => setSelected(null)} />
     </div>

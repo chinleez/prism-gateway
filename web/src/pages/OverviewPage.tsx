@@ -305,7 +305,6 @@ export default function OverviewPage() {
       <PageHeader
         title="概览"
         eyebrow="Overview"
-        description="查看网关的调用量、成功率与上游健康状况。数据来自最近保存的请求日志。"
         actions={
           <>
             <Segmented
@@ -451,7 +450,6 @@ export default function OverviewPage() {
                   className="flex-1 py-8"
                   icon={<Activity className="h-5 w-5" />}
                   title="暂无模型调用"
-                  description="发起请求后，这里会展示各模型的调用量、成功率与耗时。"
                 />
               ) : (
                 <div className="mt-5 flex flex-1 flex-col justify-center space-y-4">
@@ -522,7 +520,6 @@ export default function OverviewPage() {
                   className="flex-1"
                   icon={<ScrollText className="h-5 w-5" />}
                   title="还没有请求记录"
-                  description="使用 API 密钥调用 /v1/chat/completions 或 /v1/embeddings 后，请求会出现在这里。"
                 />
               ) : (
                 <>
@@ -621,8 +618,11 @@ export default function OverviewPage() {
               <div className="flex items-center justify-between gap-3 px-5 pb-3.5 pt-5">
                 <div>
                   <h2 className="text-[14px] font-semibold text-slate-100">各账号 TPS</h2>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    输出速度 tok/s · {range === '24h' ? '近 24 小时' : range === '7d' ? '近 7 天' : '近 30 天'}统计
+                  <p
+                    className="mt-0.5 text-xs text-slate-500"
+                    title="TPS = 输出 Tokens ÷ 生成耗时，按 Token 加权；未返回 usage 的请求不计入样本"
+                  >
+                    {range === '24h' ? '近 24 小时' : range === '7d' ? '近 7 天' : '近 30 天'} · tok/s
                   </p>
                 </div>
                 <Link to="/providers" className="text-xs text-violet-300 transition-colors hover:text-violet-200">
@@ -634,7 +634,6 @@ export default function OverviewPage() {
                   className="flex-1"
                   icon={<Server className="h-5 w-5" />}
                   title="还没有供应商"
-                  description="添加 OpenAI 兼容或 Anthropic 原生上游后，这里会展示各家的输出速度与运行状态。"
                   action={
                     <Link to="/providers" className="btn btn-primary btn-sm">
                       添加供应商
@@ -744,9 +743,6 @@ export default function OverviewPage() {
                       </Link>
                     </div>
                   )}
-                  <p className="border-t border-white/[0.05] bg-black/15 px-5 py-2.5 text-[10.5px] leading-relaxed text-slate-600">
-                    TPS = 输出 Tokens ÷ 生成耗时（流式不含首字等待与故障转移失败线路），按总 Token ÷ 总耗时加权；未返回 usage 的请求不计入样本。
-                  </p>
                 </>
               )}
             </section>

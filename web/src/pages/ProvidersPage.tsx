@@ -201,11 +201,6 @@ function ProviderFormModal({
         if (!busy) onClose();
       }}
       title={editing ? '编辑供应商' : '添加供应商'}
-      description={
-        editing
-          ? '留空的 API Key 与额外请求头会保持原值；勾选清除后才会移除已保存的内容。'
-          : '填写上游服务的地址与密钥。密钥以明文保存在本地 SQLite 数据库中（不加密），列表页只显示打码提示。'
-      }
       size="lg"
       footer={
         <>
@@ -578,7 +573,6 @@ export default function ProvidersPage() {
       <PageHeader
         title="供应商"
         eyebrow="Upstream Providers"
-        description="遇到限流（429）或账号异常时自动降级并暂停调度，后台循环探活确认恢复后再自动提上来；未恢复前绝不调度。"
         actions={
           <>
             <button
@@ -611,7 +605,6 @@ export default function ProvidersPage() {
           <EmptyState
             icon={<Server className="h-5 w-5" />}
             title="还没有供应商"
-            description="添加一个上游服务，例如 OpenAI 官方、OpenRouter、DeepSeek，或者自建的本地模型服务。"
             action={
               <button type="button" className="btn btn-primary" onClick={() => setModal({ open: true, provider: null })}>
                 <Plus className="h-4 w-4" />
@@ -924,11 +917,6 @@ export default function ProvidersPage() {
               );
             })}
           </div>
-          <p className="text-xs leading-relaxed text-slate-600">
-            降级规则：401/403 鉴权异常与 429 限流默认 1 次即触发降级；5xx 或网络超时连续达到阈值（默认 3 次）触发降级；模型不存在的 404 只冷却单条线路。
-            降级后该账号所有线路停止调度且不会兜底重试；后台持续循环探活（401/403 用 /models 验证密钥，限流/异常用 max_tokens=1 最小推理验证真实配额），探活通过立即自动提回。
-            若需要长期不用某个账号，建议使用右上角「启用」开关停用。
-          </p>
         </>
       )}
 

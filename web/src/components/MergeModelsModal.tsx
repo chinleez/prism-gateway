@@ -113,7 +113,6 @@ export default function MergeModelsModal({ open, models, initialTargetId, onClos
         if (!busy) onClose();
       }}
       title="收拢合并模型（一对多池化）"
-      description="把多个模型的线路合并到一个对外模型名下，客户端只用一个模型名即可自动在多家上游间负载均衡与故障切换。"
       size="lg"
       footer={
         <>
@@ -259,7 +258,7 @@ export default function MergeModelsModal({ open, models, initialTargetId, onClos
         <div className="flex items-start gap-2 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2.5 text-[11.5px] leading-relaxed text-amber-100/85">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
           <span>
-            合并后源模型会被删除，线路统一归到目标模型下（供应商与上游模型完全相同的重复线路会自动去重）。如果客户端或 API 密钥白名单里填过源模型名，密钥白名单会自动改为目标模型名，但客户端调用的 <code className="font-mono">model</code> 名请同步改为目标模型名。
+            源模型合并后删除，重复线路自动去重；客户端调用的 <code className="font-mono">model</code> 名请改为目标名。
           </span>
         </div>
       </div>
