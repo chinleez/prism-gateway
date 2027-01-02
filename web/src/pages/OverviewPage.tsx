@@ -435,185 +435,6 @@ export default function OverviewPage() {
               </div>
             </section>
 
-            <section className="panel spotlight flex flex-col overflow-hidden p-5">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-[14px] font-semibold text-slate-100">模型调用排行</h2>
-                  <p className="mt-0.5 text-xs text-slate-500">按请求数排序</p>
-                </div>
-                <Link to="/models" className="text-xs text-violet-300 transition-colors hover:text-violet-200">
-                  管理模型
-                </Link>
-              </div>
-              {stats.models.length === 0 ? (
-                <EmptyState
-                  className="flex-1 py-8"
-                  icon={<Activity className="h-5 w-5" />}
-                  title="暂无模型调用"
-                />
-              ) : (
-                <div className="mt-5 flex flex-1 flex-col justify-center space-y-4">
-                  {stats.models.map((item, index) => {
-                    const maxRequests = stats.models[0]?.requests ?? 1;
-                    return (
-                      <div key={item.model}>
-                        <div className="flex items-center justify-between gap-3 text-[13px]">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <span className="w-5 shrink-0 font-mono text-[11px] text-slate-600">
-                              {String(index + 1).padStart(2, '0')}
-                            </span>
-                            <span className="truncate font-mono text-[12.5px] text-slate-200" title={item.model}>
-                              {item.model}
-                            </span>
-                          </div>
-                          <div className="shrink-0 text-right tabular-nums">
-                            <div className="text-slate-300">{formatNumber(item.requests)} 次</div>
-                            <div className="mt-0.5 text-[11.5px] font-medium text-amber-200/90">{formatCost(item.costUsd)}</div>
-                          </div>
-                        </div>
-                        <div className="ml-7 mt-1.5 h-1.5 rounded-full bg-white/[0.05]">
-                          <div
-                            className="h-full rounded-full"
-                            style={{
-                              width: `${Math.max(3, (item.requests / maxRequests) * 100)}%`,
-                              backgroundImage: 'linear-gradient(90deg, #8b5cf6, #22d3ee)',
-                            }}
-                          />
-                        </div>
-                        <div className="ml-7 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
-                          <span className={cn(item.errors > 0 && 'text-amber-300/80')}>
-                            成功率 {formatPercent(item.successRate)}
-                          </span>
-                          <span>延迟 {formatLatency(item.avgLatencyMs)}</span>
-                          <span>{formatCompact(item.tokens)} tokens</span>
-                          {item.cacheHitRate !== null && (
-                            <span className="text-teal-300/85" title={`缓存命中 ${formatNumber(item.cachedTokens)} tokens`}>
-                              缓存命中 {formatPercent(item.cacheHitRate)}（{formatCompact(item.cachedTokens)}）
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-          </div>
-
-          <div className="grid gap-4 xl:grid-cols-3">
-            <section className="panel flex flex-col overflow-hidden xl:col-span-2">
-              <div className="flex items-center justify-between gap-3 px-5 pb-3 pt-5">
-                <div>
-                  <h2 className="text-[14px] font-semibold text-slate-100">最近请求</h2>
-                  <p className="mt-0.5 text-xs text-slate-500">最新 {recentLogs.length} 条调用记录</p>
-                </div>
-                <Link
-                  to="/logs"
-                  className="inline-flex items-center gap-1 text-xs text-violet-300 transition-colors hover:text-violet-200"
-                >
-                  全部日志
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
-              </div>
-              {recentLogs.length === 0 ? (
-                <EmptyState
-                  className="flex-1"
-                  icon={<ScrollText className="h-5 w-5" />}
-                  title="还没有请求记录"
-                />
-              ) : (
-                <>
-                  <ul className="flex-1 divide-y divide-white/[0.06] border-t border-white/[0.06] md:hidden">
-                    {recentLogs.map((log) => (
-                      <li key={log.id} className="px-5 py-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <span className="truncate font-mono text-[12px] text-slate-100">{log.model}</span>
-                            {log.stream && <span className="badge badge-neutral shrink-0">流式</span>}
-                          </div>
-                          <HttpStatusBadge code={log.statusCode} success={log.success} />
-                        </div>
-                        <div className="mt-1 flex items-center justify-between gap-3 text-[11.5px] text-slate-500">
-                          <span className="truncate">
-                            {log.providerName ?? '—'}
-                            {log.upstreamModel ? ` · ${log.upstreamModel}` : ''}
-                          </span>
-                          <span className="shrink-0 tabular-nums text-slate-400">
-                            {formatLatency(log.latencyMs)}
-                            {log.totalTokens !== null ? ` · ${formatNumber(log.totalTokens)} tok` : ''}
-                            {log.cachedTokens !== null ? `（缓存 ${formatCompact(log.cachedTokens)}）` : ''}
-                            {log.costUsd !== null ? ` · ${formatCost(log.costUsd)}` : ''}
-                          </span>
-                        </div>
-                        <div className="mt-0.5 text-[11px] tabular-nums text-slate-600">
-                          {formatShortTime(log.createdAt)} · {endpointLabel(log.endpoint)}
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                  <div className="scroll-thin hidden flex-1 overflow-x-auto md:block">
-                  <table className="table min-w-[640px]">
-                    <thead>
-                      <tr>
-                        <th>时间</th>
-                        <th>模型</th>
-                        <th>供应商</th>
-                        <th>状态</th>
-                        <th className="text-right">延迟</th>
-                        <th className="text-right">Tokens</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {recentLogs.map((log) => (
-                        <tr key={log.id}>
-                          <td className="whitespace-nowrap text-xs tabular-nums text-slate-500">
-                            {formatShortTime(log.createdAt)}
-                          </td>
-                          <td>
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono text-[12px] text-slate-200">{log.model}</span>
-                              {log.stream && <span className="badge badge-neutral">流式</span>}
-                            </div>
-                            <div className="mt-0.5 text-[11px] text-slate-600">{endpointLabel(log.endpoint)}</div>
-                          </td>
-                          <td>
-                            <div className="text-[12.5px] text-slate-300">{log.providerName ?? '—'}</div>
-                            {log.upstreamModel && (
-                              <div
-                                className="mt-0.5 max-w-[160px] truncate font-mono text-[11px] text-slate-600"
-                                title={log.upstreamModel}
-                              >
-                                {log.upstreamModel}
-                              </div>
-                            )}
-                          </td>
-                          <td>
-                            <HttpStatusBadge code={log.statusCode} success={log.success} />
-                          </td>
-                          <td className="whitespace-nowrap text-right text-xs tabular-nums text-slate-400">
-                            {formatLatency(log.latencyMs)}
-                            {log.costUsd !== null && (
-                              <div className="mt-0.5 text-[10.5px] text-amber-200/80">{formatCost(log.costUsd)}</div>
-                            )}
-                          </td>
-                          <td className="whitespace-nowrap text-right text-xs tabular-nums text-slate-400">
-                            {log.totalTokens !== null ? formatNumber(log.totalTokens) : '—'}
-                            {log.cachedTokens !== null && (
-                              <div className="mt-0.5 text-[10.5px] text-teal-300/80">
-                                缓存 {formatCompact(log.cachedTokens)}
-                                {log.cacheHitRate !== null ? ` · ${formatPercent(log.cacheHitRate)}` : ''}
-                              </div>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  </div>
-                </>
-              )}
-            </section>
-
             <section className="panel flex flex-col overflow-hidden">
               <div className="flex items-center justify-between gap-3 px-5 pb-3.5 pt-5">
                 <div>
@@ -744,6 +565,185 @@ export default function OverviewPage() {
                     </div>
                   )}
                 </>
+              )}
+            </section>
+          </div>
+
+          <div className="grid gap-4 xl:grid-cols-3">
+            <section className="panel flex flex-col overflow-hidden xl:col-span-2">
+              <div className="flex items-center justify-between gap-3 px-5 pb-3 pt-5">
+                <div>
+                  <h2 className="text-[14px] font-semibold text-slate-100">最近请求</h2>
+                  <p className="mt-0.5 text-xs text-slate-500">最新 {recentLogs.length} 条调用记录</p>
+                </div>
+                <Link
+                  to="/logs"
+                  className="inline-flex items-center gap-1 text-xs text-violet-300 transition-colors hover:text-violet-200"
+                >
+                  全部日志
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+              </div>
+              {recentLogs.length === 0 ? (
+                <EmptyState
+                  className="flex-1"
+                  icon={<ScrollText className="h-5 w-5" />}
+                  title="还没有请求记录"
+                />
+              ) : (
+                <>
+                  <ul className="flex-1 divide-y divide-white/[0.06] border-t border-white/[0.06] md:hidden">
+                    {recentLogs.map((log) => (
+                      <li key={log.id} className="px-5 py-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="truncate font-mono text-[12px] text-slate-100">{log.model}</span>
+                            {log.stream && <span className="badge badge-neutral shrink-0">流式</span>}
+                          </div>
+                          <HttpStatusBadge code={log.statusCode} success={log.success} />
+                        </div>
+                        <div className="mt-1 flex items-center justify-between gap-3 text-[11.5px] text-slate-500">
+                          <span className="truncate">
+                            {log.providerName ?? '—'}
+                            {log.upstreamModel ? ` · ${log.upstreamModel}` : ''}
+                          </span>
+                          <span className="shrink-0 tabular-nums text-slate-400">
+                            {formatLatency(log.latencyMs)}
+                            {log.totalTokens !== null ? ` · ${formatNumber(log.totalTokens)} tok` : ''}
+                            {log.cachedTokens !== null ? `（缓存 ${formatCompact(log.cachedTokens)}）` : ''}
+                            {log.costUsd !== null ? ` · ${formatCost(log.costUsd)}` : ''}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[11px] tabular-nums text-slate-600">
+                          {formatShortTime(log.createdAt)} · {endpointLabel(log.endpoint)}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="scroll-thin hidden flex-1 overflow-x-auto md:block">
+                  <table className="table min-w-[640px]">
+                    <thead>
+                      <tr>
+                        <th>时间</th>
+                        <th>模型</th>
+                        <th>供应商</th>
+                        <th>状态</th>
+                        <th className="text-right">延迟</th>
+                        <th className="text-right">Tokens</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {recentLogs.map((log) => (
+                        <tr key={log.id}>
+                          <td className="whitespace-nowrap text-xs tabular-nums text-slate-500">
+                            {formatShortTime(log.createdAt)}
+                          </td>
+                          <td>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-[12px] text-slate-200">{log.model}</span>
+                              {log.stream && <span className="badge badge-neutral">流式</span>}
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-slate-600">{endpointLabel(log.endpoint)}</div>
+                          </td>
+                          <td>
+                            <div className="text-[12.5px] text-slate-300">{log.providerName ?? '—'}</div>
+                            {log.upstreamModel && (
+                              <div
+                                className="mt-0.5 max-w-[160px] truncate font-mono text-[11px] text-slate-600"
+                                title={log.upstreamModel}
+                              >
+                                {log.upstreamModel}
+                              </div>
+                            )}
+                          </td>
+                          <td>
+                            <HttpStatusBadge code={log.statusCode} success={log.success} />
+                          </td>
+                          <td className="whitespace-nowrap text-right text-xs tabular-nums text-slate-400">
+                            {formatLatency(log.latencyMs)}
+                            {log.costUsd !== null && (
+                              <div className="mt-0.5 text-[10.5px] text-amber-200/80">{formatCost(log.costUsd)}</div>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap text-right text-xs tabular-nums text-slate-400">
+                            {log.totalTokens !== null ? formatNumber(log.totalTokens) : '—'}
+                            {log.cachedTokens !== null && (
+                              <div className="mt-0.5 text-[10.5px] text-teal-300/80">
+                                缓存 {formatCompact(log.cachedTokens)}
+                                {log.cacheHitRate !== null ? ` · ${formatPercent(log.cacheHitRate)}` : ''}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  </div>
+                </>
+              )}
+            </section>
+
+            <section className="panel spotlight flex flex-col overflow-hidden p-5">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-[14px] font-semibold text-slate-100">模型调用排行</h2>
+                  <p className="mt-0.5 text-xs text-slate-500">按请求数排序</p>
+                </div>
+                <Link to="/models" className="text-xs text-violet-300 transition-colors hover:text-violet-200">
+                  管理模型
+                </Link>
+              </div>
+              {stats.models.length === 0 ? (
+                <EmptyState
+                  className="flex-1 py-8"
+                  icon={<Activity className="h-5 w-5" />}
+                  title="暂无模型调用"
+                />
+              ) : (
+                <div className="mt-5 flex flex-1 flex-col justify-center space-y-4">
+                  {stats.models.map((item, index) => {
+                    const maxRequests = stats.models[0]?.requests ?? 1;
+                    return (
+                      <div key={item.model}>
+                        <div className="flex items-center justify-between gap-3 text-[13px]">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="w-5 shrink-0 font-mono text-[11px] text-slate-600">
+                              {String(index + 1).padStart(2, '0')}
+                            </span>
+                            <span className="truncate font-mono text-[12.5px] text-slate-200" title={item.model}>
+                              {item.model}
+                            </span>
+                          </div>
+                          <div className="shrink-0 text-right tabular-nums">
+                            <div className="text-slate-300">{formatNumber(item.requests)} 次</div>
+                            <div className="mt-0.5 text-[11.5px] font-medium text-amber-200/90">{formatCost(item.costUsd)}</div>
+                          </div>
+                        </div>
+                        <div className="ml-7 mt-1.5 h-1.5 rounded-full bg-white/[0.05]">
+                          <div
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${Math.max(3, (item.requests / maxRequests) * 100)}%`,
+                              backgroundImage: 'linear-gradient(90deg, #8b5cf6, #22d3ee)',
+                            }}
+                          />
+                        </div>
+                        <div className="ml-7 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+                          <span className={cn(item.errors > 0 && 'text-amber-300/80')}>
+                            成功率 {formatPercent(item.successRate)}
+                          </span>
+                          <span>延迟 {formatLatency(item.avgLatencyMs)}</span>
+                          <span>{formatCompact(item.tokens)} tokens</span>
+                          {item.cacheHitRate !== null && (
+                            <span className="text-teal-300/85" title={`缓存命中 ${formatNumber(item.cachedTokens)} tokens`}>
+                              缓存命中 {formatPercent(item.cacheHitRate)}（{formatCompact(item.cachedTokens)}）
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </section>
           </div>
