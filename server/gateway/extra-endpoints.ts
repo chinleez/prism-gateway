@@ -18,7 +18,8 @@ import {
   type LogInput,
   type ProxyContext,
 } from './proxy.js';
-import type { RouteCandidate } from './router.js';
+import { effectiveProviderType, type RouteCandidate } from './router.js';
+import { applyUpstreamSessionHeaders } from './session-headers.js';
 import { extractOpenAIUsage, type Usage } from './sse.js';
 import {
   chatChunksToResponsesSse,
@@ -112,7 +113,12 @@ function stringsToChunks(lines: AsyncIterable<string>): AsyncGenerator<Record<st
 }
 
 /** Creates a fetch runner with idle timeout that can be re-armed while streaming. */
-function makeTimedFetch(timeoutMs: number, fetchImpl?: import('./http-agent.js').UpstreamFetch) {
+function makeTimedFetch(
+  timeoutMs: number,
+  fetchImpl?: import('./http-agent.js').UpstreamFetch,
+  clientHeaders?: Record<string, string | string[] | undefined>,
+  sessionSalt?: string,
+) {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let timedOut = false;
@@ -137,7 +143,8 @@ function makeTimedFetch(timeoutMs: number, fetchImpl?: import('./http-agent.js')
       arm();
       try {
         const doFetch = fetchImpl ?? fetch;
-        const res = await doFetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
+        const finalHeaders = applyUpstreamSessionHeaders(url, headers, body, clientHeaders, sessionSalt ?? '');
+        const res = await doFetch(url, { method: 'POST', headers: finalHeaders, body: JSON.stringify(body), signal: controller.signal });
         return res;
       } catch (error) {
         clear();
@@ -208,7 +215,8 @@ export async function dispatchResponses(
   for (const candidate of candidates) {
     if (ctx.res.destroyed) break;
     if (degradedProviders.has(candidate.provider.id)) continue;
-    if (compact && candidate.provider.type !== 'openai') continue;
+    const wireType = effectiveProviderType(candidate.route, candidate.provider);
+    if (compact && wireType !== 'openai') continue;
 
     if (!deps.inflight.tryAcquire(candidate.route.id, candidate.route.concurrency_limit ?? 0)) {
       concurrencySkipped += 1;
@@ -233,7 +241,7 @@ export async function dispatchResponses(
       }
 
       const timeoutMs = candidate.provider.timeout_ms || deps.config.upstreamTimeoutMs;
-      const timer = makeTimedFetch(timeoutMs, deps.fetchUpstream);
+      const timer = makeTimedFetch(timeoutMs, deps.fetchUpstream, ctx.req.headers, ctx.apiKey?.id ?? '');
       const onClose = () => {
         if (!ctx.res.writableEnded) timer.controller.abort();
       };
@@ -241,11 +249,12 @@ export async function dispatchResponses(
 
       try {
         const modes: Array<'native' | 'bridge'> =
-          !compact && candidate.provider.type === 'openai' ? ['native', 'bridge'] : ['bridge'];
+          !compact && wireType === 'openai' ? ['native', 'bridge'] : ['bridge'];
+        const resolvedWire: ResolvedProvider = { ...resolved, row: { ...resolved.row, type: wireType } };
 
         for (const mode of modes) {
           try {
-            const outcome = await runResponsesMode(deps, ctx, candidate, resolved, timer, mode, compact);
+            const outcome = await runResponsesMode(deps, ctx, candidate, resolvedWire, timer, mode, compact);
             timer.clear();
             if (outcome.statusCode === 404 && mode === 'native' && modes.includes('bridge')) {
               // /responses missing on upstream -> try chat bridge on same provider without logging an intermediate failure.
@@ -370,7 +379,7 @@ async function runResponsesMode(
   compact: boolean,
 ): Promise<AttemptOutcome> {
   const started = Date.now();
-  const row = candidate.provider;
+  const row = { ...candidate.provider, type: resolved.row.type };
   const upstreamBase = resolved.row.base_url
     .trim()
     .replace(/\/+$/, '')
@@ -403,8 +412,13 @@ async function runResponsesMode(
     const text = await readBodyText(res, MAX_ERROR_BODY).catch(() => '');
     timer.clear();
     const info = normalizeUpstreamError(row.type, res.status, text);
-    if (mode === 'native' && res.status === 404) {
-      // Signal caller to bridge without retry error formatting.
+    // Models that only serve /chat/completions reject /responses with 400/404/405 endpoint mismatch -> bridge automatically.
+    const wrongEndpoint =
+      res.status === 404 ||
+      res.status === 405 ||
+      (res.status === 400 && /(endpoint|\/chat\/completions|\/messages|\/responses|only.*support|not support)/i.test(info.message));
+    if (mode === 'native' && wrongEndpoint) {
+      // Signal caller to bridge without retry error formatting or failure penalty.
       return { ...baseOut, statusCode: 404, success: false, usage: null, error: info.message, upstreamLatencyMs: Date.now() - started, firstTokenMs: null };
     }
     return { ...baseOut, statusCode: res.status, success: false, usage: null, error: `HTTP ${res.status}：${info.message}`, upstreamLatencyMs: Date.now() - started, firstTokenMs: null };
@@ -642,7 +656,7 @@ export async function dispatchImagesGenerations(
   let concurrencySkipped = 0;
   for (const candidate of candidates) {
     if (ctx.res.destroyed) break;
-    if (candidate.provider.type !== 'openai' || degradedProviders.has(candidate.provider.id)) continue;
+    if (effectiveProviderType(candidate.route, candidate.provider) !== 'openai' || degradedProviders.has(candidate.provider.id)) continue;
 
     if (!deps.inflight.tryAcquire(candidate.route.id, candidate.route.concurrency_limit ?? 0)) {
       concurrencySkipped += 1;
@@ -661,7 +675,7 @@ export async function dispatchImagesGenerations(
       }
 
       const timeoutMs = candidate.provider.timeout_ms || deps.config.upstreamTimeoutMs;
-      const timer = makeTimedFetch(timeoutMs, deps.fetchUpstream);
+      const timer = makeTimedFetch(timeoutMs, deps.fetchUpstream, ctx.req.headers, ctx.apiKey?.id ?? '');
       const baseUrl = resolved.row.base_url
         .trim()
         .replace(/\/+$/, '')

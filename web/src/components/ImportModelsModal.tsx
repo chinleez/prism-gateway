@@ -29,6 +29,7 @@ interface Props {
 export default function ImportModelsModal({ provider, onClose, onDone, onGoToModels }: Props) {
   const { toast } = useToast();
   const [remoteModels, setRemoteModels] = useState<string[]>([]);
+  const [endpointsMap, setEndpointsMap] = useState<Record<string, string[]>>({});
   const [existingModels, setExistingModels] = useState<Model[]>([]);
   const [loading, setLoading] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -80,6 +81,7 @@ export default function ImportModelsModal({ provider, onClose, onDone, onGoToMod
         if (seq !== seqRef.current) return;
         const list = [...new Set(remote.models)].sort((a, b) => a.localeCompare(b));
         setRemoteModels(list);
+        setEndpointsMap(remote.endpoints ?? {});
         setExistingModels(existing);
         // Preselect chat-like models that are actionable.
         const initial = new Set<string>();
@@ -99,6 +101,7 @@ export default function ImportModelsModal({ provider, onClose, onDone, onGoToMod
       } catch (error) {
         if (seq !== seqRef.current) return;
         setRemoteModels([]);
+        setEndpointsMap({});
         setFetchError(getErrorMessage(error));
       } finally {
         if (seq === seqRef.current) setLoading(false);
@@ -214,6 +217,7 @@ export default function ImportModelsModal({ provider, onClose, onDone, onGoToMod
         namePrefix: namePrefix.trim(),
         targetModelName: targetModelName.trim() || undefined,
         balanceMode: (balanceMode || undefined) as BalanceMode | undefined,
+        modelEndpoints: Object.keys(endpointsMap).length > 0 ? endpointsMap : undefined,
       });
       setSummary(res);
       if (res.counts.failed === 0) {

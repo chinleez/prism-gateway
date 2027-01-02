@@ -36,7 +36,8 @@ import {
   sendAnthropicError,
 } from './openai-to-anthropic.js';
 import type { AccountRecoveryManager } from './recovery.js';
-import { orderCandidates, type InflightTracker, type RouteCandidate, type RoundRobinCounters } from './router.js';
+import { effectiveProviderType, orderCandidates, type InflightTracker, type RouteCandidate, type RoundRobinCounters } from './router.js';
+import { applyUpstreamSessionHeaders } from './session-headers.js';
 import { extractOpenAIUsage, OpenAIStreamTracker, sseData, type Usage } from './sse.js';
 import { computeUsageCostUsd, resolvePrice } from '../pricing.js';
 import type { OpenRouterCatalog } from '../openrouter-pricing.js';
@@ -169,7 +170,7 @@ async function runAttempt(
 ): Promise<AttemptResult> {
   const { res } = ctx;
   const attemptStart = Date.now();
-  const providerType = candidate.provider.type;
+  const providerType = effectiveProviderType(candidate.route, candidate.provider);
   const timeoutMs = candidate.provider.timeout_ms || deps.config.upstreamTimeoutMs;
   const clientAnthropic = ctx.clientFormat === 'anthropic';
   const useStream = ctx.stream && ctx.endpoint !== 'embeddings';
@@ -208,9 +209,10 @@ async function runAttempt(
     let upstream: Response;
     arm();
     try {
+      const sessionHeaders = applyUpstreamSessionHeaders(payload.url, payload.headers, payload.body, ctx.req.headers, ctx.apiKey?.id ?? '');
       upstream = await (deps.fetchUpstream ?? fallbackUpstreamFetch)(payload.url, {
         method: 'POST',
-        headers: payload.headers,
+        headers: sessionHeaders,
         body: payload.body && typeof payload.body === 'object' ? stringifyAttemptBody(payload.body as Record<string, unknown>, ctx.body) : JSON.stringify(payload.body),
         signal: controller.signal,
       });
@@ -712,11 +714,13 @@ export async function dispatchRequest(
       }
 
       let payload: PreparedUpstreamRequest;
+      const wireType = effectiveProviderType(candidate.route, candidate.provider);
+      const resolvedWire: ResolvedProvider = { ...resolved, row: { ...resolved.row, type: wireType } };
       try {
         if (ctx.endpoint === 'messages') {
-          if (candidate.provider.type === 'anthropic') {
+          if (wireType === 'anthropic') {
             payload = prepareNativeAnthropicRequest(
-              resolved,
+              resolvedWire,
               candidate.route,
               ctx.body,
               ctx.stream,
@@ -724,12 +728,12 @@ export async function dispatchRequest(
             );
           } else {
             const converted = anthropicToOpenAIRequest(ctx.body, candidate.route.upstream_model, ctx.stream);
-            payload = prepareUpstreamRequest('chat.completions', resolved, candidate.route, converted, ctx.stream);
+            payload = prepareUpstreamRequest('chat.completions', resolvedWire, candidate.route, converted, ctx.stream);
           }
         } else {
           payload = prepareUpstreamRequest(
             ctx.endpoint,
-            resolved,
+            resolvedWire,
             candidate.route,
             ctx.body,
             ctx.stream && ctx.endpoint !== 'embeddings',

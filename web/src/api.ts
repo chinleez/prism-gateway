@@ -159,7 +159,7 @@ export const adminApi = {
   degradeProvider: (id: string) =>
     request<Provider>(`/providers/${encodeURIComponent(id)}/degrade`, { method: 'POST' }),
   remoteModels: (id: string, signal?: AbortSignal) =>
-    request<{ models: string[] }>(`/providers/${encodeURIComponent(id)}/remote-models`, { signal }),
+    request<{ models: string[]; endpoints?: Record<string, string[]> }>(`/providers/${encodeURIComponent(id)}/remote-models`, { signal }),
   importModels: (
     providerId: string,
     payload: {
@@ -171,6 +171,7 @@ export const adminApi = {
       namePrefix?: string;
       targetModelName?: string;
       balanceMode?: BalanceMode | null;
+      modelEndpoints?: Record<string, string[]>;
     },
   ) => request<ImportModelsResult>(`/providers/${encodeURIComponent(providerId)}/import-models`, { method: 'POST', body: payload }),
 

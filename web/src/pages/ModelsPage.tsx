@@ -320,6 +320,7 @@ function RouteFormModal({
   const [priority, setPriority] = useState('1');
   const [weight, setWeight] = useState('1');
   const [concurrencyLimit, setConcurrencyLimit] = useState('0');
+  const [upstreamFormat, setUpstreamFormat] = useState('');
   const [enabled, setEnabled] = useState(true);
   const [remoteModels, setRemoteModels] = useState<string[]>([]);
   const [remoteLoading, setRemoteLoading] = useState(false);
@@ -338,6 +339,7 @@ function RouteFormModal({
     setPriority(String(route?.priority ?? 1));
     setWeight(String(route?.weight ?? 1));
     setConcurrencyLimit(String(route?.concurrencyLimit ?? 0));
+    setUpstreamFormat(route?.upstreamFormat ?? '');
     setEnabled(route?.enabled ?? true);
     setRemoteModels([]);
     setRemoteLoading(false);
@@ -410,6 +412,7 @@ function RouteFormModal({
         priority: priorityNumber,
         weight: weightNumber,
         concurrencyLimit: concNumber,
+        upstreamFormat: (upstreamFormat || null) as RouteInput['upstreamFormat'],
         enabled,
       };
       if (route) await adminApi.updateRoute(route.id, { ...payload, modelId: targetModelId || undefined });
@@ -584,25 +587,30 @@ function RouteFormModal({
             </Field>
           </div>
 
-          <Field
-            label="最大并发数（可选）"
-            error={fieldErrors.concurrencyLimit}
-            hint="0 或留空 = 不限制；满员自动溢出到其他未满线路，全部满员时返回 429。"
-          >
-            <input
-              className={cn('input', fieldErrors.concurrencyLimit && 'is-invalid')}
-              type="number"
-              min={0}
-              max={10000}
-              step={1}
-              value={concurrencyLimit}
-              onChange={(event) => {
-                setConcurrencyLimit(event.target.value);
-                setFieldErrors({});
-              }}
-              placeholder="0"
-            />
-          </Field>
+          <div className="grid grid-cols-2 gap-4">
+            <Field label="最大并发数（可选）" error={fieldErrors.concurrencyLimit} hint="0 = 不限制；满员自动溢出，全满返回 429。">
+              <input
+                className={cn('input', fieldErrors.concurrencyLimit && 'is-invalid')}
+                type="number"
+                min={0}
+                max={10000}
+                step={1}
+                value={concurrencyLimit}
+                onChange={(event) => {
+                  setConcurrencyLimit(event.target.value);
+                  setFieldErrors({});
+                }}
+                placeholder="0"
+              />
+            </Field>
+            <Field label="上游接口协议" hint="默认跟随供应商；只支持 /messages 的模型选 Anthropic。">
+              <select className="select" value={upstreamFormat} onChange={(event) => setUpstreamFormat(event.target.value)}>
+                <option value="">跟随供应商</option>
+                <option value="openai">OpenAI Chat</option>
+                <option value="anthropic">Anthropic Messages</option>
+              </select>
+            </Field>
+          </div>
 
           <div className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3.5 py-3">
             <div>
@@ -1166,6 +1174,14 @@ export default function ModelsPage() {
                               <span className="break-all font-mono text-[12px] text-slate-300">
                                 {route.upstreamModel}
                               </span>
+                              {route.upstreamFormat && route.upstreamFormat !== route.providerType && (
+                                <span
+                                  className="ml-1.5 badge badge-neutral"
+                                  title={`此线路单独指定上游协议：${route.upstreamFormat === 'anthropic' ? 'Anthropic Messages (/messages)' : 'OpenAI Chat (/chat/completions)'}`}
+                                >
+                                  {route.upstreamFormat === 'anthropic' ? 'A' : 'O'}
+                                </span>
+                              )}
                             </td>
                             <td>
                               <span className="font-mono text-[12px] tabular-nums text-slate-400">

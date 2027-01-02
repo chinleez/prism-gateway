@@ -27,6 +27,7 @@ import type { OpenRouterCatalog } from './openrouter-pricing.js';
 import {
   buildProviderProbe,
   extractRemoteModelIds,
+  extractSupportedEndpointsMap,
   probeErrorMessage,
   ProviderSecretError,
   resolveProvider,
@@ -275,6 +276,7 @@ const createRouteSchema = z.object({
   priority: z.number({ error: '优先级必须是数字' }).int('优先级必须是整数').min(1, '优先级最小为 1').max(9999, '优先级最大为 9999').default(1),
   weight: z.number({ error: '权重必须是数字' }).int('权重必须是整数').min(1, '权重最小为 1').max(1000, '权重最大为 1000').default(1),
   concurrencyLimit: z.number({ error: '并发上限必须是数字' }).int('并发上限必须是整数').min(0, '并发上限不能小于 0（0 为不限制）').max(10000, '并发上限最大为 10000').default(0),
+  upstreamFormat: z.enum(['openai', 'anthropic']).nullable().optional(),
   enabled: z.boolean().default(true),
 });
 
@@ -290,6 +292,8 @@ const importModelsSchema = z.object({
   namePrefix: z.string().trim().max(40, '名称前缀最多 40 个字符').default(''),
   targetModelName: z.string().trim().max(100, '统一模型名最多 100 个字符').optional(),
   balanceMode: balanceModeSchema.optional(),
+  upstreamFormat: z.enum(['openai', 'anthropic']).nullable().optional(),
+  modelEndpoints: z.record(z.string(), z.array(z.string())).optional(),
 });
 
 const updateRouteSchema = z.object({
@@ -299,6 +303,7 @@ const updateRouteSchema = z.object({
   priority: z.number().int('优先级必须是整数').min(1, '优先级最小为 1').max(9999, '优先级最大为 9999').optional(),
   weight: z.number().int('权重必须是整数').min(1, '权重最小为 1').max(1000, '权重最大为 1000').optional(),
   concurrencyLimit: z.number().int('并发上限必须是整数').min(0, '并发上限不能小于 0（0 为不限制）').max(10000, '并发上限最大为 10000').optional(),
+  upstreamFormat: z.enum(['openai', 'anthropic']).nullable().optional(),
   enabled: z.boolean().optional(),
 });
 
@@ -466,6 +471,7 @@ function routeDto(route: RouteRow, provider: ProviderRow | undefined, health: Ro
     priority: route.priority,
     weight: route.weight,
     concurrencyLimit: route.concurrency_limit ?? 0,
+    upstreamFormat: route.upstream_format ?? null,
     enabled: Boolean(route.enabled),
     inflight,
     health: routeHealthDto(health),
@@ -1013,16 +1019,39 @@ export function createAdminRouter(deps: AdminDeps): Router {
       } catch {
         throw new HttpError(502, '上游 /models 返回了非 JSON 响应，请手动填写模型名。', 'upstream_error');
       }
-      res.json({ models: extractRemoteModelIds(payload) });
+      res.json({ models: extractRemoteModelIds(payload), endpoints: extractSupportedEndpointsMap(payload) });
     } catch (error) {
       if (error instanceof HttpError) throw error;
       throw new HttpError(502, `获取上游模型列表失败：${truncate(redactSecrets(describeFetchFailure(error)), 200)}`, 'upstream_error');
     }
   });
 
-  router.post('/providers/:id/import-models', (req, res) => {
+  const inferUpstreamFormat = (eps: string[] | undefined): 'openai' | 'anthropic' | null => {
+    if (!Array.isArray(eps) || eps.length === 0) return null;
+    const norm = eps.map((e) => String(e).toLowerCase().replace(/\/+$/, ''));
+    const hasChat = norm.some((e) => e.endsWith('/chat/completions'));
+    const hasMessages = norm.some((e) => e.endsWith('/messages'));
+    if (hasChat) return 'openai';
+    if (hasMessages) return 'anthropic';
+    return null;
+  };
+
+  router.post('/providers/:id/import-models', async (req, res) => {
     const provider = getProviderOrThrow(req.params.id);
     const input = parseBody(importModelsSchema, req.body);
+
+    // Resolve supported_endpoints so providers like Command Code (Claude on /messages only) get correct per-route format.
+    let endpointsMap: Record<string, string[]> = { ...(input.modelEndpoints ?? {}) };
+    if (Object.keys(endpointsMap).length === 0 && /commandcode\.ai/i.test(provider.base_url)) {
+      try {
+        const resolved = resolveProvider(provider, box);
+        const probe = buildProviderProbe(resolved);
+        const resp = await (deps.fetchUpstream ?? fetch)(probe.url, { headers: probe.headers, signal: AbortSignal.timeout(6_000) });
+        if (resp.ok) endpointsMap = extractSupportedEndpointsMap(await resp.json());
+      } catch {
+        // Best-effort: fall back to explicit input.upstreamFormat or provider default on failure.
+      }
+    }
 
     const imported: Array<{ model: string; upstreamModel: string; mode: 'created' | 'appended' }> = [];
     const skipped: Array<{ model: string; reason: string }> = [];
@@ -1082,15 +1111,17 @@ export function createAdminRouter(deps: AdminDeps): Router {
             continue;
           }
 
+          const routeFormat = input.upstreamFormat !== undefined ? input.upstreamFormat : inferUpstreamFormat(endpointsMap[upstreamModel]);
           store.run(
-            `INSERT INTO routes (id, model_id, provider_id, upstream_model, priority, weight, enabled, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+            `INSERT INTO routes (id, model_id, provider_id, upstream_model, priority, weight, upstream_format, enabled, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
             randomUUID(),
             modelId,
             provider.id,
             upstreamModel,
             input.priority,
             input.weight,
+            routeFormat,
             now,
             now,
           );
@@ -1349,8 +1380,8 @@ export function createAdminRouter(deps: AdminDeps): Router {
     const id = randomUUID();
     const now = Date.now();
     store.run(
-      `INSERT INTO routes (id, model_id, provider_id, upstream_model, priority, weight, concurrency_limit, enabled, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO routes (id, model_id, provider_id, upstream_model, priority, weight, concurrency_limit, upstream_format, enabled, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       model.id,
       provider.id,
@@ -1358,6 +1389,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
       input.priority,
       input.weight,
       input.concurrencyLimit,
+      input.upstreamFormat ?? null,
       input.enabled ? 1 : 0,
       now,
       now,
@@ -1389,8 +1421,8 @@ export function createAdminRouter(deps: AdminDeps): Router {
       }
       const now = Date.now();
       store.run(
-        `INSERT INTO routes (id, model_id, provider_id, upstream_model, priority, weight, concurrency_limit, enabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO routes (id, model_id, provider_id, upstream_model, priority, weight, concurrency_limit, upstream_format, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         randomUUID(),
         model.id,
         provider.id,
@@ -1398,6 +1430,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
         item.priority,
         item.weight,
         item.concurrencyLimit,
+        item.upstreamFormat ?? null,
         item.enabled ? 1 : 0,
         now,
         now,
@@ -1436,7 +1469,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
 
     store.run(
       `UPDATE routes
-          SET model_id = ?, provider_id = ?, upstream_model = ?, priority = ?, weight = ?, concurrency_limit = ?, enabled = ?, updated_at = ?
+          SET model_id = ?, provider_id = ?, upstream_model = ?, priority = ?, weight = ?, concurrency_limit = ?, upstream_format = ?, enabled = ?, updated_at = ?
         WHERE id = ?`,
       nextModelId,
       nextProviderId,
@@ -1444,6 +1477,7 @@ export function createAdminRouter(deps: AdminDeps): Router {
       input.priority ?? existing.priority,
       input.weight ?? existing.weight,
       input.concurrencyLimit === undefined ? existing.concurrency_limit : input.concurrencyLimit,
+      input.upstreamFormat === undefined ? existing.upstream_format : input.upstreamFormat,
       input.enabled === undefined ? existing.enabled : input.enabled ? 1 : 0,
       Date.now(),
       existing.id,

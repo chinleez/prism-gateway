@@ -195,6 +195,21 @@ export function extractRemoteModelIds(payload: unknown): string[] {
   return [...ids].sort((a, b) => a.localeCompare(b));
 }
 
+/** Extracts `supported_endpoints` arrays per model id when the upstream /models payload provides them. */
+export function extractSupportedEndpointsMap(payload: unknown): Record<string, string[]> {
+  const data = payload && typeof payload === 'object' ? (payload as { data?: unknown }).data : undefined;
+  const out: Record<string, string[]> = {};
+  if (!Array.isArray(data)) return out;
+  for (const item of data) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as { id?: unknown; supported_endpoints?: unknown };
+    if (typeof rec.id !== 'string' || !Array.isArray(rec.supported_endpoints)) continue;
+    const eps = rec.supported_endpoints.filter((e): e is string => typeof e === 'string').map((e) => e.trim().toLowerCase());
+    if (eps.length > 0) out[rec.id] = [...new Set(eps)];
+  }
+  return out;
+}
+
 export function isFailoverStatus(status: number): boolean {
   return status === 401 || status === 403 || status === 404 || status === 408 || status === 409 || status === 429 || status >= 500;
 }

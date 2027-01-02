@@ -8,6 +8,7 @@ GitHub：<https://github.com/chinleez/prism-gateway> · License：MIT
 - **四种协议入口**：OpenAI Chat（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`，给 Codex）、Anthropic 原生（`/v1/messages`，给 Claude Code）、图像与向量（`/v1/images/generations`、`/v1/embeddings`），外加 `/v1/models`（按请求头自动返回 OpenAI 或 Anthropic 格式）。
 - **跨协议调度**：同一个对外模型可绑多家上游线路；客户端用哪种格式，上游是哪种格式都可以，自动双向转换（工具调用、thinking、流式都支持）。
 - **可配置的一对多模型池与负载均衡**：一个对外模型名可绑定 N 条线路（每条线路独立配置供应商、上游模型名、权重、优先级、启停），所有对外协议自动路由。支持四种模式：`priority` 主备、`balanceMode` 池化负载均衡（`自适应均衡（最少在途）`、`按权重均衡`、`轮询均衡`）。「模型与线路」页支持开启/切换负载均衡、一键「收拢合并模型」（多模型合并为一个并去重、密钥白名单同步）、线路迁移归属；批量导入也可指定统一对外模型名直接收拢成一对多。
+- **Command Code 等强制会话头/多端点上游支持**：自动注入与透传 `CommandCode-Session-Id`（兼容 Codex `session-id`、OpenCode `x-session-id`、Claude Code 会话头，缺省按会话内容生成稳定 ID）；导入时按 `supported_endpoints` 自动为 Claude 等模型分配 `Anthropic /messages` 上游协议（客户端 OpenAI/Anthropic 调用自动互转），线路表单也可手动覆盖「上游接口协议」，Responses 遇端点不支持自动回退 Chat 桥接。
 - **Token 费用与缓存统计**：单价优先取手动自定义单价，其次自动从 OpenRouter 公开价目接口实时拉取的单价（每 24h 自动同步、SQLite 缓存断网可用，可按模型精确匹配上游模型名，不模糊误配），未匹配时回退内置兜底参考价；按每条请求上游返回的真实 usage 逐笔记账。概览页显示预估费用与缓存命中率，模型卡片标明单价来源（·自定义 / ·OpenRouter / ·兜底）并可改价，日志详情与 API 密钥显示消费金额。
 - **故障转移 + 账号自动降级恢复**：限流（429）/鉴权异常（401/403）默认 1 次、服务异常（5xx/超时）连续 3 次即降级整个账号并停止调度；后台按退避节奏循环探活，**探活恢复才自动提回，没恢复永不调度**。修改密钥后自动解除降级。
 - **管理台**：深色/浅色主题一键切换、手机端自适应、各账号 TPS（输出 tok/s）排行、实时降级探活倒计时、请求日志与 Token/延迟统计。

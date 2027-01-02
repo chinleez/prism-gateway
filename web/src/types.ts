@@ -140,6 +140,7 @@ export interface Route {
   priority: number;
   weight: number;
   concurrencyLimit: number;
+  upstreamFormat: 'openai' | 'anthropic' | null;
   enabled: boolean;
   inflight: number;
   health: RouteHealth;
@@ -348,6 +349,7 @@ export interface RouteInput {
   priority?: number;
   weight?: number;
   concurrencyLimit?: number;
+  upstreamFormat?: 'openai' | 'anthropic' | null;
   enabled?: boolean;
 }
 

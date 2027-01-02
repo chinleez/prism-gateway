@@ -12,7 +12,7 @@ import { HealthRegistry } from './gateway/health.js';
 import { AccountRecoveryManager } from './gateway/recovery.js';
 import { InflightTracker, RoundRobinCounters } from './gateway/router.js';
 import { OpenRouterCatalog } from './openrouter-pricing.js';
-import { createUpstreamHttp } from './gateway/http-agent.js';
+import { createUpstreamHttp, type UpstreamFetch } from './gateway/http-agent.js';
 import { GatewayLookupCache } from './gateway/lookup-cache.js';
 import { HttpError, sendAdminError, sendOpenAIError } from './http.js';
 import { UpdateManager } from './update.js';
@@ -28,6 +28,7 @@ export interface AppInstance {
   recovery: AccountRecoveryManager;
   updates: UpdateManager;
   pricingCatalog: OpenRouterCatalog;
+  upstreamHttp: { fetch: UpstreamFetch; close: () => void };
   close: () => void;
 }
 
@@ -105,7 +106,8 @@ export function createApp(overrides: Partial<AppConfig> = {}): AppInstance {
   const updates = new UpdateManager({ dataDir: config.dataDir });
   const pricingCatalog = new OpenRouterCatalog(store);
   const statsVersion = { value: 0 };
-  const deps = { store, box, health, roundRobin, inflight, recovery, updates, config, pricingCatalog, fetchUpstream: upstreamHttp.fetch, lookupCache, statsVersion };
+  const upstreamHttpRef: { fetch: UpstreamFetch; close: () => void } = { fetch: (url, init) => upstreamHttp.fetch(url, init), close: upstreamHttp.close };
+  const deps = { store, box, health, roundRobin, inflight, recovery, updates, config, pricingCatalog, fetchUpstream: (url: string, init?: RequestInit) => upstreamHttpRef.fetch(url, init), lookupCache, statsVersion };
 
   // Background OpenRouter catalog auto-sync (stale > 24h), silent offline fallback to cached snapshot.
   let priceSyncTimer: ReturnType<typeof setInterval> | null = null;
@@ -209,6 +211,7 @@ export function createApp(overrides: Partial<AppConfig> = {}): AppInstance {
     recovery,
     updates,
     pricingCatalog,
+    upstreamHttp: upstreamHttpRef,
     close: () => {
       if (priceSyncTimer) clearInterval(priceSyncTimer);
       if (initialPriceSyncTimer) clearTimeout(initialPriceSyncTimer);

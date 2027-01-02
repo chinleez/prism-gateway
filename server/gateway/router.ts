@@ -46,6 +46,16 @@ export interface RouteCandidate {
 
 export type Rng = () => number;
 
+/** Effective upstream wire protocol for a route (route override > provider type). */
+export function effectiveProviderType(
+  route: { upstream_format?: string | null },
+  provider: { type: 'openai' | 'anthropic' },
+): 'openai' | 'anthropic' {
+  if (route.upstream_format === 'anthropic') return 'anthropic';
+  if (route.upstream_format === 'openai') return 'openai';
+  return provider.type;
+}
+
 /** Builds an ordered list without replacement, selecting proportionally to weight. */
 export function weightedPermutation<T>(
   items: T[],
